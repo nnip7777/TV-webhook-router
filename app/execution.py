@@ -864,7 +864,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
             except Exception:
                 pass
             tf_min = smart_inc_tf_minutes(destination)
-            bars = bars_since_last_fill(broker, symbol, tf_min)
+            bars = bars_since_last_fill(broker, symbol, tf_min, signal_time=payload.get('_receivedAt'))
             multiplier = smart_inc_multiplier(bars, broker)
             same_bar = multiplier == 0
             # same-bar does NOT skip yet: avg_tol catch-up may still apply.
@@ -2521,7 +2521,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             except Exception:
                 pass
             tf_min = smart_inc_tf_minutes(destination)
-            bars = bars_since_last_fill(broker, symbol, tf_min)
+            bars = bars_since_last_fill(broker, symbol, tf_min, signal_time=payload.get('_receivedAt'))
             multiplier = smart_inc_multiplier(bars, broker)
             same_bar = multiplier == 0
             # same-bar does NOT skip yet: avg_tol catch-up may still apply.

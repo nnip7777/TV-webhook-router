@@ -5661,6 +5661,9 @@ def _webhook_worker_loop() -> None:
 
 def _enqueue_webhook_job(payload: Dict[str, Any], materialized: Dict[str, Any], default_execution: Dict[str, Any], origin: str = 'webhook') -> Dict[str, Any]:
     received_at = _utcnow_iso()
+    # Absolute-bar same-bar check uses signal receive time, not fill time.
+    payload = copy.deepcopy(payload)
+    payload['_receivedAt'] = received_at
     job = {
         'jobId': secrets.token_hex(8),
         'receivedAt': received_at,

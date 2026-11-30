@@ -1,3 +1,6 @@
+## 2026.11.21-014
+- **Same-bar = absolute TF bars of signal time (not fill time):** `bars_since_last_fill` uses `signals.received_at` for WHR fills + current `_receivedAt` (queued with job). Delayed execution that lands a fill inside the next wall-clock bar no longer falsely skips the new-bar signal. exchange-sync fills still use `observed_at`. Absolute `epoch // (tf*60)` buckets.
+
 ## 2026.11.21-013
 - **Cell `limit` semantics fix:** max notional of a **single** open/add order. Calculated order **> limit → skip** (`limit_reached`), no partial cap. Order ≤ limit → pass. Close never limited.
 

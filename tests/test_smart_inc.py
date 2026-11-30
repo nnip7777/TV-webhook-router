@@ -411,12 +411,17 @@ class BarsSinceLastFillTest(unittest.TestCase):
         analytics.ANALYTICS_DB_PATH = self._orig_path
         os.unlink(self.db_path)
 
-    def _insert_fill(self, observed_at: str, fill_id: str = 'f1'):
+    def _insert_fill(self, observed_at: str, fill_id: str = 'f1', signal_received_at: str = '', signal_id: str = 'sig1'):
         conn = sqlite3.connect(self.db_path)
+        if signal_id and not signal_id.startswith('exchange-sync:'):
+            conn.execute(
+                'INSERT OR IGNORE INTO signals(signal_id, received_at, origin) VALUES(?, ?, ?)',
+                (signal_id, signal_received_at or observed_at, 'webhook'),
+            )
         conn.execute(
             'INSERT INTO fills(fill_id, signal_id, execution_id, phase, observed_at, broker, symbol, venue, side, qty, price) '
-            "VALUES (?, 'sig1', 'exec1', 'primary', ?, 'bingx', 'TEST-USDT', 'swap', 'buy', 1, 1)",
-            (fill_id, observed_at),
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (fill_id, signal_id, 'exec1', 'primary', observed_at, 'bingx', 'TEST-USDT', 'swap', 'buy', 1, 1),
         )
         conn.commit()
         conn.close()
@@ -451,6 +456,40 @@ class BarsSinceLastFillTest(unittest.TestCase):
         got = analytics.bars_since_last_fill('bingx', 'TEST-USDT', 15)
         want = float(max(0, int(now.timestamp() // (15 * 60)) - int(fill_bucket.timestamp() // (15 * 60))))
         self.assertEqual(got, want)
+
+    def test_delayed_fill_uses_signal_time_not_fill_time(self):
+        """Fill executed late into next bar must not same-bar-skip the new-bar signal.
+
+        Absolute 5m buckets: signal A at 13:53 (bucket 13:50), fill delayed to
+        13:56 (bucket 13:55), signal B at 13:57 (bucket 13:55).
+        Using fill time → same bucket → 0 (wrong skip).
+        Using signal A time → different buckets → 1 (correct).
+        """
+        self._insert_fill(
+            observed_at='2026-11-30T13:56:00+00:00',
+            signal_received_at='2026-11-30T13:53:00+00:00',
+            signal_id='sigA',
+            fill_id='fDelayed',
+        )
+        got = analytics.bars_since_last_fill(
+            'bingx', 'TEST-USDT', 5,
+            signal_time='2026-11-30T13:57:00+00:00',
+        )
+        self.assertEqual(got, 1.0)
+
+    def test_same_signal_bar_still_zero(self):
+        self._insert_fill(
+            observed_at='2026-11-30T13:56:30+00:00',
+            signal_received_at='2026-11-30T13:52:00+00:00',
+            signal_id='sigA',
+            fill_id='f1',
+        )
+        # Current signal still in same absolute bar as signal A (13:50–13:55)
+        got = analytics.bars_since_last_fill(
+            'bingx', 'TEST-USDT', 5,
+            signal_time='2026-11-30T13:54:00+00:00',
+        )
+        self.assertEqual(got, 0.0)
 
 
 class HoursSinceLastFillTest(unittest.TestCase):
@@ -558,7 +597,7 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         return {'sourceTicker': 'SRC', 'side': side, 'qty': 1}
 
     def test_multiplier_scales_quantity(self):
-        execution.bars_since_last_fill = lambda b, s, tf: 5.0
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
         import asyncio
         result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
         self.assertNotIn('skipped', result)
@@ -570,7 +609,7 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(FakeBingXBroker.last_qty_kind, 'usdt')
 
     def test_same_bar_skips_without_touching_exchange(self):
-        execution.bars_since_last_fill = lambda b, s, tf: 0.0
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 0.0
 
         class ExplodingBroker:
             def __init__(self, *a, **k):
@@ -585,7 +624,7 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(result['request']['stage'], 'smart_inc_skip')
 
     def test_no_history_uses_base_qty(self):
-        execution.bars_since_last_fill = lambda b, s, tf: None
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: None
         import asyncio
         result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
         self.assertNotIn('skipped', result)
@@ -593,7 +632,7 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(FakeBingXBroker.last_prepared_qty, 75)
 
     def test_restart_window_uses_base_qty(self):
-        execution.bars_since_last_fill = lambda b, s, tf: 40.0
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 40.0
         import asyncio
         result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
         self.assertEqual(result['request']['smartInc']['multiplier'], 1)
@@ -601,7 +640,7 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
     def test_cap_from_settings_applied(self):
         os.environ['BINGX_SMART_INC_MAX_MULTIPLIER'] = '3'
         try:
-            execution.bars_since_last_fill = lambda b, s, tf: 20.0
+            execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 20.0
             import asyncio
             result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
             self.assertEqual(result['request']['smartInc']['multiplier'], 3)
@@ -610,14 +649,14 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
             os.environ.pop('BINGX_SMART_INC_MAX_MULTIPLIER', None)
 
     def test_flag_off_leaves_quantity_untouched(self):
-        execution.bars_since_last_fill = lambda b, s, tf: 10.0
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 10.0
         import asyncio
         result = asyncio.run(execution._execute_bingx(self._payload(), self._destination(smartInc=False)))
         self.assertNotIn('smartInc', result['request'])
         self.assertEqual(FakeBingXBroker.last_prepared_qty, 75)
 
     def test_step_side_not_multiplied(self):
-        execution.bars_since_last_fill = lambda b, s, tf: 10.0
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 10.0
         import asyncio
         dest = self._destination(signalMode='step-side', qtyKind='contracts', openQtyKind='contracts')
         dest.pop('smartInc')
@@ -628,8 +667,9 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
 
     def test_cell_tf_passed_to_bars_helper(self):
         seen = {}
-        def _bars(b, s, tf):
+        def _bars(b, s, tf, signal_time=None):
             seen['tf'] = tf
+            seen['signal_time'] = signal_time
             return 2.0
         execution.bars_since_last_fill = _bars
         import asyncio

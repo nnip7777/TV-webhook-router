@@ -1418,11 +1418,22 @@ def hours_since_last_fill(broker: str, symbol: str) -> float | None:
     return float(max(0, int(now // 3600) - int(last // 3600)))
 
 
-def bars_since_last_fill(broker: str, symbol: str, tf_minutes: float) -> float | None:
-    """Completed bars of `tf_minutes` between the last fill and now.
+def bars_since_last_fill(
+    broker: str,
+    symbol: str,
+    tf_minutes: float,
+    signal_time: Any = None,
+) -> float | None:
+    """Completed absolute TF-bars between last fill's *signal* and current signal.
 
-    Same bucketing idea as hours_since_last_fill: both timestamps truncated
-    to TF boundaries so fill+signal in the same bar → 0 (same-bar skip).
+    TV sends at most one signal per bar, so same-bar must compare wall-clock
+    bar buckets of signal times — not fill observed_at (delayed execution can
+    land the fill inside the next bar and falsely skip a new-bar signal).
+
+    For WHR fills: prefer signals.received_at of the fill's signal.
+    exchange-sync / missing signal: fall back to fills.observed_at.
+    `signal_time`: current signal receivedAt (ISO); default now.
+    Absolute buckets: epoch // (tf_minutes*60) — aligned to wall clock.
     Returns None when there is no fill history or tf_minutes <= 0.
     """
     broker = str(broker or '').strip().lower()
@@ -1436,15 +1447,36 @@ def bars_since_last_fill(broker: str, symbol: str, tf_minutes: float) -> float |
     conn = _connect()
     try:
         rows = conn.execute(
-            'SELECT observed_at FROM fills WHERE broker=? AND symbol=?',
+            '''
+            SELECT f.observed_at, f.signal_id, s.received_at AS signal_received_at
+            FROM fills f
+            LEFT JOIN signals s ON s.signal_id = f.signal_id
+            WHERE f.broker=? AND f.symbol=?
+            ''',
             (broker, symbol),
         ).fetchall()
     finally:
         conn.close()
-    epochs = [epoch for row in rows if (epoch := _fill_epoch(row['observed_at'])) is not None]
+    epochs: List[int] = []
+    for row in rows:
+        sid = str(row['signal_id'] or '') if 'signal_id' in row.keys() else ''
+        # WHR-originated fill: bar belongs to when the signal was received.
+        if sid and not sid.startswith('exchange-sync:'):
+            epoch = _fill_epoch(row['signal_received_at']) if 'signal_received_at' in row.keys() else None
+            if epoch is not None:
+                epochs.append(epoch)
+                continue
+        epoch = _fill_epoch(row['observed_at'])
+        if epoch is not None:
+            epochs.append(epoch)
     if not epochs:
         return None
-    now = datetime.now(tz=LOCAL_TZ).timestamp()
+    if signal_time is not None:
+        now = _fill_epoch(signal_time)
+        if now is None:
+            now = datetime.now(tz=LOCAL_TZ).timestamp()
+    else:
+        now = datetime.now(tz=LOCAL_TZ).timestamp()
     last = max(epochs)
     return float(max(0, int(now // step) - int(last // step)))
 
