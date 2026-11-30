@@ -370,7 +370,7 @@ def smart_inc_avg_tol_allowed(avg_price: float, mark_price: float, wind: float |
 
 
 def cell_open_limit_usdt(destination: Dict[str, Any] | None) -> float | None:
-    """Cell `limit`: max position notional (USDT) for open/add. Empty/≤0 = off."""
+    """Cell `limit`: max notional (USDT) for a single open/add order. Empty/≤0 = off."""
     return _parse_positive_float((destination or {}).get('limit'))
 
 
@@ -396,37 +396,26 @@ def cap_open_add_to_limit(
     quantity: Any,
     qty_kind: Any,
     mark_price: Any,
-    current_notional: Any,
-    limit_usdt: float | None,
+    current_notional: Any = 0.0,
+    limit_usdt: float | None = None,
 ) -> Dict[str, Any]:
-    """Cap an open/add order so position notional stays ≤ limit (USDT).
+    """Gate a single open/add order by cell `limit` (USDT notional).
 
-    Close/reduce must not call this. Returns:
-      action: ok | capped | skip
-      qty: possibly reduced order size (same unit as input)
-      reason: 'limit_reached' when skip
-    Other risk/margin checks still run after this on the capped size.
+    If the calculated order notional **exceeds** limit → skip (no partial cap).
+    Within limit → ok. Close/reduce must not call this.
+    `current_notional` is journal-only (not used for the decision).
     """
     if limit_usdt is None or limit_usdt <= 0:
+        return {'action': 'ok', 'qty': quantity}
+    try:
+        lim = abs(float(limit_usdt))
+    except (TypeError, ValueError):
         return {'action': 'ok', 'qty': quantity}
     try:
         cur = abs(float(current_notional or 0))
     except (TypeError, ValueError):
         cur = 0.0
-    try:
-        lim = abs(float(limit_usdt))
-    except (TypeError, ValueError):
-        return {'action': 'ok', 'qty': quantity}
-    if cur >= lim - 1e-9:
-        return {
-            'action': 'skip',
-            'reason': 'limit_reached',
-            'qty': quantity,
-            'limit': lim,
-            'currentNotional': cur,
-        }
     order_n = _qty_to_notional(quantity, qty_kind, mark_price)
-    allowed = lim - cur
     if order_n is None:
         # Contracts without mark: cannot evaluate — leave size to later checks.
         return {
@@ -436,55 +425,21 @@ def cap_open_add_to_limit(
             'currentNotional': cur,
             'note': 'no_mark_for_limit',
         }
-    if order_n <= allowed + 1e-9:
-        return {
-            'action': 'ok',
-            'qty': quantity,
-            'limit': lim,
-            'currentNotional': cur,
-            'orderNotional': order_n,
-        }
-    kind = str(qty_kind or '').lower()
-    if kind in ('usdt', 'quote', 'quote_usdt', 'notional'):
-        new_qty = allowed
-    else:
-        try:
-            mark = abs(float(mark_price or 0))
-        except (TypeError, ValueError):
-            mark = 0.0
-        if mark <= 0:
-            return {
-                'action': 'skip',
-                'reason': 'limit_reached',
-                'qty': quantity,
-                'limit': lim,
-                'currentNotional': cur,
-            }
-        new_qty = allowed / mark
-    # Keep original int-ness when possible (contracts).
-    try:
-        if float(quantity).is_integer() and float(new_qty).is_integer():
-            new_qty = int(new_qty)
-        elif float(quantity).is_integer():
-            new_qty = int(new_qty) if new_qty >= 1 else new_qty
-    except Exception:
-        pass
-    if new_qty <= 0:
+    if order_n > lim + 1e-9:
         return {
             'action': 'skip',
             'reason': 'limit_reached',
             'qty': quantity,
             'limit': lim,
             'currentNotional': cur,
+            'orderNotional': order_n,
         }
     return {
-        'action': 'capped',
-        'qty': new_qty,
+        'action': 'ok',
+        'qty': quantity,
         'limit': lim,
         'currentNotional': cur,
-        'orderNotionalBefore': order_n,
-        'orderNotionalAfter': _qty_to_notional(new_qty, qty_kind, mark_price),
-        'allowed': allowed,
+        'orderNotional': order_n,
     }
 
 
@@ -1160,8 +1115,6 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     'smartInc': smart_inc_applied,
                 },
             }
-        if _cap.get('action') == 'capped':
-            quantity = _cap.get('qty', quantity)
 
     risk_pct_raw = destination.get('riskPct') if 'riskPct' in destination else payload.get('riskPct')
     risk_pct = None
@@ -2834,8 +2787,6 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     'smartInc': smart_inc_applied,
                 },
             }
-        if _cap.get('action') == 'capped':
-            quantity = _cap.get('qty', quantity)
 
     # Hedge flag (destination.cross): dual-side keep-loser only — does NOT switch margin to CROSS.
     cross_cell = bool(destination.get('cross'))

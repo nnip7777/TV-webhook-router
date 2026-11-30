@@ -1,3 +1,6 @@
+## 2026.11.21-013
+- **Cell `limit` semantics fix:** max notional of a **single** open/add order. Calculated order **> limit → skip** (`limit_reached`), no partial cap. Order ≤ limit → pass. Close never limited.
+
 ## 2026.11.21-012
 - **Cell `limit` (USDT notional) for open/add only:** cap order so current position notional + order ≤ limit; already at/over limit → skip `limit_reached`. Close/reduce never capped. Risk/margin checks still run on the capped size. UI `lim` on risk line. BingX + Bybit. Journal `openLimit`.
 

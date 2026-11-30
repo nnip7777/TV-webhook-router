@@ -1458,7 +1458,7 @@ _SKIP_REASON_TEXT = {
     'need_below_min_qty': 'skip: объём add меньше minQty',
     'smart_inc_need_below_min_usdt': 'skip: объём add меньше minUsdt',
     'need_below_min_usdt': 'skip: объём add меньше minUsdt',
-    'limit_reached': 'skip: достигнут лимит позиции (limit, USDT notional)',
+    'limit_reached': 'skip: расчётный open/add больше limit (USDT notional)',
 }
 
 
@@ -5259,7 +5259,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             <div class='muted'>Компактный режим: строка = тикер, колонка = брокер, внутри on + symbol + qty.</div>
             <div class='muted'>Текущее время: <span id='current-time'>{current_time}</span></div>
             <div class='muted'>Авто-refresh: {'выкл' if ui_autorefresh_sec <= 0 else f'{ui_autorefresh_sec}с (ячейки, без reload)'}</div>
-            <div class='muted'>lim = лимит позиции, USDT notional (open/add; close без лимита)</div>
+            <div class='muted'>lim = макс. notional одного open/add, USDT; расчёт больше → skip; close без лимита</div>
             <div class='muted'>build {html.escape(_build_summary().get('version','unknown'))} / server.py {html.escape(_build_summary().get('serverHash',''))}</div>
             <div id='flash-status' class='flash-status'></div>
           </div>

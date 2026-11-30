@@ -51,32 +51,34 @@ class CellOpenLimitTest(unittest.TestCase):
         self.assertEqual(r['action'], 'ok')
         self.assertEqual(r['qty'], 1000)
 
-    def test_open_within_limit_ok(self):
-        # limit 5000, flat, order 3000 → ok
-        r = cap_open_add_to_limit(3000, 'usdt', 3.5, 0, 5000)
+    def test_order_within_limit_ok(self):
+        # limit 5000, order 3000 → ok (even with existing position)
+        r = cap_open_add_to_limit(3000, 'usdt', 3.5, 4000, 5000)
         self.assertEqual(r['action'], 'ok')
         self.assertEqual(r['qty'], 3000)
+        self.assertAlmostEqual(r['orderNotional'], 3000.0, places=6)
 
-    def test_open_capped_to_remaining(self):
-        # limit 5000, current 4000, order 3000 → cap to 1000
-        r = cap_open_add_to_limit(3000, 'usdt', 3.5, 4000, 5000)
-        self.assertEqual(r['action'], 'capped')
-        self.assertEqual(r['qty'], 1000)
+    def test_order_over_limit_skips(self):
+        # limit 5000, order 6000 → skip (no partial cap)
+        r = cap_open_add_to_limit(6000, 'usdt', 3.5, 0, 5000)
+        self.assertEqual(r['action'], 'skip')
+        self.assertEqual(r['reason'], 'limit_reached')
+        self.assertAlmostEqual(r['orderNotional'], 6000.0, places=6)
 
-    def test_already_at_limit_skips(self):
-        r = cap_open_add_to_limit(100, 'usdt', 3.5, 5000, 5000)
+    def test_equal_to_limit_ok(self):
+        r = cap_open_add_to_limit(5000, 'usdt', 3.5, 0, 5000)
+        self.assertEqual(r['action'], 'ok')
+
+    def test_contracts_over_limit_skips(self):
+        # 3000 contracts × mark 2.5 = 7500 > limit 5000 → skip
+        r = cap_open_add_to_limit(3000, 'contracts', 2.5, 0, 5000)
         self.assertEqual(r['action'], 'skip')
         self.assertEqual(r['reason'], 'limit_reached')
 
-    def test_over_limit_skips(self):
-        r = cap_open_add_to_limit(100, 'usdt', 3.5, 6000, 5000)
-        self.assertEqual(r['action'], 'skip')
-
-    def test_contracts_capped_with_mark(self):
-        # current 4000, limit 5000, allowed 1000, mark 2.5 → 400 contracts
-        r = cap_open_add_to_limit(2000, 'contracts', 2.5, 4000, 5000)
-        self.assertEqual(r['action'], 'capped')
-        self.assertAlmostEqual(float(r['qty']), 400.0, places=6)
+    def test_contracts_within_limit_ok(self):
+        # 1000 × 2.5 = 2500 ≤ 5000 → ok
+        r = cap_open_add_to_limit(1000, 'contracts', 2.5, 0, 5000)
+        self.assertEqual(r['action'], 'ok')
 
     def test_contracts_no_mark_allows(self):
         r = cap_open_add_to_limit(100, 'contracts', 0, 0, 5000)
