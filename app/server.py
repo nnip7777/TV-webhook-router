@@ -1458,6 +1458,7 @@ _SKIP_REASON_TEXT = {
     'need_below_min_qty': 'skip: объём add меньше minQty',
     'smart_inc_need_below_min_usdt': 'skip: объём add меньше minUsdt',
     'need_below_min_usdt': 'skip: объём add меньше minUsdt',
+    'limit_reached': 'skip: достигнут лимит позиции (limit, USDT notional)',
 }
 
 
@@ -2657,6 +2658,7 @@ def _current_mapping(config: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, An
                     'Wind_tal': destination.get('Wind_tal', destination.get('w_tal', '')),
                     'smartIncTf': destination.get('smartIncTf', '60'),
                     'cross': bool(destination.get('cross')),
+                    'limit': destination.get('limit', ''),
                     'limits': copy.deepcopy(destination.get('limits', {})),
                 }
     return mapping
@@ -2768,6 +2770,17 @@ def _build_destination_for_broker(config: Dict[str, Any], broker_name: str, tick
         destination['cross'] = True
         if not destination.get('marginType'):
             destination['marginType'] = 'ISOLATED'
+
+    # Cell limit: max position notional (USDT) for open/add; close never capped.
+    if broker_name in ('bingx', 'bybit'):
+        limit_raw = str(options.get('limit', '')).strip().replace('%', '')
+        if limit_raw:
+            try:
+                limit_val = float(limit_raw)
+                if limit_val > 0:
+                    destination['limit'] = limit_val
+            except Exception:
+                pass
 
     if broker_name in ('bingx', 'bybit') and options.get('smartInc'):
         destination['smartInc'] = True
@@ -4226,6 +4239,8 @@ def _merge_previous_broker_options(previous_route: Dict[str, Any], broker_option
             bucket['smartIncTf'] = destination.get('smartIncTf', '60')
         if 'cross' not in bucket:
             bucket['cross'] = bool(destination.get('cross'))
+        if 'limit' not in bucket:
+            bucket['limit'] = destination.get('limit', '')
         bucket['limits'] = bucket.get('limits') or copy.deepcopy(destination.get('limits', {}))
     return merged
 
@@ -4434,6 +4449,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             tstep_value = html.escape(str(current.get('tStep') or current.get('smartIncTol') or ''))
             tal_info_value = html.escape(str(current.get('tal') or ''))
             wind_info_value = html.escape(str(current.get('w_tal') or current.get('Wind_tal') or ''))
+            limit_value = html.escape(str(current.get('limit') or ''))
             smart_inc_tf_value = str(current.get('smartIncTf') or '60')
             # Compact inputs: flex override of .quick-qty so pairs fit 180px.
             _px_in = "autocomplete='off' class='mini-input' type='text' style='flex:1 1 40px; min-width:40px; width:auto; margin:0; padding:4px 4px; text-align:center; font-size:12px;'"
@@ -4446,6 +4462,8 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
                     f"<span class='muted' style='flex:0 0 auto;'>%</span>"
                     f"<span class='muted' style='flex:0 0 auto; margin-left:4px;'>tStep</span>"
                     f"<input {_px_in} name='tStep|{html.escape(ticker)}|{html.escape(broker_name)}' value='{tstep_value}' placeholder='—'>"
+                    f"<span class='muted' style='flex:0 0 auto; margin-left:4px;'>lim</span>"
+                    f"<input {_px_in} name='limit|{html.escape(ticker)}|{html.escape(broker_name)}' value='{limit_value}' placeholder='USDT'>"
                     f"</div>"
                 )
             else:
@@ -5202,6 +5220,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             if (dirty) return;
             _patchInput(cell.querySelector('input[name^="riskPct|"]'), payload.riskPct);
             _patchInput(cell.querySelector('input[name^="tStep|"]'), payload.tStep);
+            _patchInput(cell.querySelector('input[name^="limit|"]'), payload.limit);
             _patchInput(cell.querySelector('input[name^="smartIncTol|"]'), payload.smartIncTol);
             _patchInput(cell.querySelector('input[name^="symbol|"]'), payload.symbol);
             _patchInput(cell.querySelector('input[name^="venue|"]'), payload.venue);
@@ -5240,6 +5259,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             <div class='muted'>Компактный режим: строка = тикер, колонка = брокер, внутри on + symbol + qty.</div>
             <div class='muted'>Текущее время: <span id='current-time'>{current_time}</span></div>
             <div class='muted'>Авто-refresh: {'выкл' if ui_autorefresh_sec <= 0 else f'{ui_autorefresh_sec}с (ячейки, без reload)'}</div>
+            <div class='muted'>lim = лимит позиции, USDT notional (open/add; close без лимита)</div>
             <div class='muted'>build {html.escape(_build_summary().get('version','unknown'))} / server.py {html.escape(_build_summary().get('serverHash',''))}</div>
             <div id='flash-status' class='flash-status'></div>
           </div>
@@ -5819,6 +5839,7 @@ class Handler(BaseHTTPRequestHandler):
                         'smartInc': bool(payload.get('smartInc')),
                         'cross': bool(payload.get('cross')),
                         'riskPct': payload.get('riskPct', ''),
+                        'limit': payload.get('limit', ''),
                         'qty': payload.get('qty', ''),
                         'symbol': payload.get('symbol', ''),
                         'venue': payload.get('venue', ''),
@@ -6125,6 +6146,7 @@ class Handler(BaseHTTPRequestHandler):
                     'Wind_tal': '',
                     'smartIncTf': '60',
                     'cross': False,
+                    'limit': '',
                     'limits': {},
                 })
                 if field == 'map':
@@ -6155,6 +6177,8 @@ class Handler(BaseHTTPRequestHandler):
                     bucket['w_tal'] = form.get(key, [''])[0]
                 elif field == 'smartIncTf':
                     bucket['smartIncTf'] = form.get(key, [''])[0]
+                elif field == 'limit':
+                    bucket['limit'] = form.get(key, [''])[0]
                 elif field == 'cross':
                     bucket['cross'] = True
 

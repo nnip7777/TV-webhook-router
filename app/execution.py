@@ -369,6 +369,125 @@ def smart_inc_avg_tol_allowed(avg_price: float, mark_price: float, wind: float |
     return abs(a - p) > wind
 
 
+def cell_open_limit_usdt(destination: Dict[str, Any] | None) -> float | None:
+    """Cell `limit`: max position notional (USDT) for open/add. Empty/≤0 = off."""
+    return _parse_positive_float((destination or {}).get('limit'))
+
+
+def _qty_to_notional(qty: Any, qty_kind: Any, mark_price: Any) -> float | None:
+    """Order size → USDT notional. None when contracts and mark unknown."""
+    try:
+        q = abs(float(qty or 0))
+    except (TypeError, ValueError):
+        return None
+    kind = str(qty_kind or '').lower()
+    if kind in ('usdt', 'quote', 'quote_usdt', 'notional'):
+        return q
+    try:
+        mark = abs(float(mark_price or 0))
+    except (TypeError, ValueError):
+        mark = 0.0
+    if mark <= 0:
+        return None
+    return q * mark
+
+
+def cap_open_add_to_limit(
+    quantity: Any,
+    qty_kind: Any,
+    mark_price: Any,
+    current_notional: Any,
+    limit_usdt: float | None,
+) -> Dict[str, Any]:
+    """Cap an open/add order so position notional stays ≤ limit (USDT).
+
+    Close/reduce must not call this. Returns:
+      action: ok | capped | skip
+      qty: possibly reduced order size (same unit as input)
+      reason: 'limit_reached' when skip
+    Other risk/margin checks still run after this on the capped size.
+    """
+    if limit_usdt is None or limit_usdt <= 0:
+        return {'action': 'ok', 'qty': quantity}
+    try:
+        cur = abs(float(current_notional or 0))
+    except (TypeError, ValueError):
+        cur = 0.0
+    try:
+        lim = abs(float(limit_usdt))
+    except (TypeError, ValueError):
+        return {'action': 'ok', 'qty': quantity}
+    if cur >= lim - 1e-9:
+        return {
+            'action': 'skip',
+            'reason': 'limit_reached',
+            'qty': quantity,
+            'limit': lim,
+            'currentNotional': cur,
+        }
+    order_n = _qty_to_notional(quantity, qty_kind, mark_price)
+    allowed = lim - cur
+    if order_n is None:
+        # Contracts without mark: cannot evaluate — leave size to later checks.
+        return {
+            'action': 'ok',
+            'qty': quantity,
+            'limit': lim,
+            'currentNotional': cur,
+            'note': 'no_mark_for_limit',
+        }
+    if order_n <= allowed + 1e-9:
+        return {
+            'action': 'ok',
+            'qty': quantity,
+            'limit': lim,
+            'currentNotional': cur,
+            'orderNotional': order_n,
+        }
+    kind = str(qty_kind or '').lower()
+    if kind in ('usdt', 'quote', 'quote_usdt', 'notional'):
+        new_qty = allowed
+    else:
+        try:
+            mark = abs(float(mark_price or 0))
+        except (TypeError, ValueError):
+            mark = 0.0
+        if mark <= 0:
+            return {
+                'action': 'skip',
+                'reason': 'limit_reached',
+                'qty': quantity,
+                'limit': lim,
+                'currentNotional': cur,
+            }
+        new_qty = allowed / mark
+    # Keep original int-ness when possible (contracts).
+    try:
+        if float(quantity).is_integer() and float(new_qty).is_integer():
+            new_qty = int(new_qty)
+        elif float(quantity).is_integer():
+            new_qty = int(new_qty) if new_qty >= 1 else new_qty
+    except Exception:
+        pass
+    if new_qty <= 0:
+        return {
+            'action': 'skip',
+            'reason': 'limit_reached',
+            'qty': quantity,
+            'limit': lim,
+            'currentNotional': cur,
+        }
+    return {
+        'action': 'capped',
+        'qty': new_qty,
+        'limit': lim,
+        'currentNotional': cur,
+        'orderNotionalBefore': order_n,
+        'orderNotionalAfter': _qty_to_notional(new_qty, qty_kind, mark_price),
+        'allowed': allowed,
+    }
+
+
 def smart_inc_required_add_qty(
     base_qty: float,
     avg_price: float,
@@ -982,6 +1101,68 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
     if smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol':
         execution_mode = 'market'
 
+    # Cell `limit` (USDT notional): cap open/add only — close/reduce never capped.
+    # Applied after smart-inc sizing; risk/margin checks still run on the capped size.
+    open_limit = cell_open_limit_usdt(destination)
+    open_limit_info: Dict[str, Any] | None = None
+    if open_limit and not reduce_only and str(side).lower() in ('buy', 'sell'):
+        _cur_notional = 0.0
+        _mark = 0.0
+        try:
+            _probe = BybitBroker(testnet=bool(destination.get('testnet', False)))
+            _prows = _bybit_position_rows(_probe.get_positions(category=category, symbol=symbol))
+            _want = 'buy' if (target_direction == 'long' or side == 'buy') else 'sell'
+            for _row in _prows:
+                if str(_row.get('symbol') or '').upper() != str(symbol).upper():
+                    continue
+                if str(_row.get('side') or '').strip().lower() != _want:
+                    continue
+                _sz = _bybit_position_qty(_row)
+                if _sz <= 0:
+                    continue
+                _cur_notional = _bybit_position_notional(_row)
+                for _pk in ('markPrice', 'entryPrice'):
+                    try:
+                        _mark = abs(float(_row.get(_pk) or 0))
+                        if _mark > 0:
+                            break
+                    except Exception:
+                        _mark = 0.0
+                break
+        except Exception:
+            pass
+        _cap_kind = qty_kind
+        _cap = cap_open_add_to_limit(quantity, _cap_kind, _mark, _cur_notional, open_limit)
+        open_limit_info = _cap
+        if _cap.get('action') == 'skip':
+            request_payload_skipped = {
+                'broker': broker,
+                'symbol': symbol,
+                'category': category,
+                'qty': quantity,
+                'qtyKind': qty_kind,
+                'signalMode': signal_mode,
+                'targetDirection': target_direction,
+                'openLimit': _cap,
+            }
+            return {
+                'broker': broker,
+                'symbol': symbol,
+                'category': category,
+                'qty': quantity,
+                'request': request_payload_skipped,
+                'skipped': True,
+                'skipReason': 'limit_reached',
+                'results': {
+                    'skipped': True,
+                    'reason': 'limit_reached',
+                    'openLimit': _cap,
+                    'smartInc': smart_inc_applied,
+                },
+            }
+        if _cap.get('action') == 'capped':
+            quantity = _cap.get('qty', quantity)
+
     risk_pct_raw = destination.get('riskPct') if 'riskPct' in destination else payload.get('riskPct')
     risk_pct = None
     try:
@@ -1007,6 +1188,8 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
     _LIVE_REQUEST['payload'] = request_payload
     if smart_inc_applied is not None:
         request_payload['smartInc'] = smart_inc_applied
+    if open_limit_info is not None:
+        request_payload['openLimit'] = open_limit_info
     if risk_control_enabled:
         request_payload['riskPct'] = risk_pct
 
@@ -2575,6 +2758,85 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
     # Do NOT pin to mark — that bypasses the book and causes cancel/repost churn.
     # avg_tol / open path orders are placed in USDT when openQtyKind=usdt.
     request_qty_kind = open_qty_kind if (smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol') else qty_kind
+
+    # Cell `limit` (USDT notional): cap open/add only — close/reduce never capped.
+    open_limit = cell_open_limit_usdt(destination)
+    open_limit_info: Dict[str, Any] | None = None
+    # Close/reduce paths use separate close_qty; this `quantity` is open/add size.
+    if open_limit and not reduce_only:
+        _cur_notional = 0.0
+        _mark = 0.0
+        try:
+            _probe = BingXBroker(testnet=testnet)
+            _prows = _bingx_position_rows(_probe.get_positions(symbol), symbol)
+            _want = 'LONG' if (target_direction == 'long' or side == 'buy') else 'SHORT'
+            for _row in _prows:
+                _rs = str(_row.get('positionSide') or _row.get('side') or '').upper()
+                if _rs != _want:
+                    continue
+                _sz = _bingx_position_qty(_row)
+                if _sz <= 0:
+                    continue
+                for _pk in ('positionValue', 'notional'):
+                    try:
+                        _pv = abs(float(_row.get(_pk) or 0))
+                        if _pv > 0:
+                            _cur_notional = _pv
+                            break
+                    except Exception:
+                        pass
+                if _cur_notional <= 0:
+                    for _pk in ('markPrice', 'mark', 'entryPrice', 'priceAvg'):
+                        try:
+                            _mark = abs(float(_row.get(_pk) or 0))
+                            if _mark > 0:
+                                break
+                        except Exception:
+                            _mark = 0.0
+                    _cur_notional = _sz * _mark
+                else:
+                    for _pk in ('markPrice', 'mark', 'entryPrice', 'priceAvg'):
+                        try:
+                            _mark = abs(float(_row.get(_pk) or 0))
+                            if _mark > 0:
+                                break
+                        except Exception:
+                            _mark = 0.0
+                break
+        except Exception:
+            pass
+        _cap_kind = request_qty_kind
+        _cap = cap_open_add_to_limit(quantity, _cap_kind, _mark, _cur_notional, open_limit)
+        open_limit_info = _cap
+        if _cap.get('action') == 'skip':
+            return {
+                'broker': broker,
+                'symbol': symbol,
+                'category': category,
+                'qty': quantity,
+                'request': {
+                    'broker': broker,
+                    'symbol': symbol,
+                    'side': side,
+                    'qty': quantity,
+                    'qtyKind': _cap_kind,
+                    'signalMode': signal_mode,
+                    'targetDirection': target_direction,
+                    'stage': 'open_limit_skip',
+                    'openLimit': _cap,
+                },
+                'skipped': True,
+                'skipReason': 'limit_reached',
+                'results': {
+                    'skipped': True,
+                    'reason': 'limit_reached',
+                    'openLimit': _cap,
+                    'smartInc': smart_inc_applied,
+                },
+            }
+        if _cap.get('action') == 'capped':
+            quantity = _cap.get('qty', quantity)
+
     # Hedge flag (destination.cross): dual-side keep-loser only — does NOT switch margin to CROSS.
     cross_cell = bool(destination.get('cross'))
     request_payload = {
@@ -2595,6 +2857,8 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
     _LIVE_REQUEST['payload'] = request_payload
     if smart_inc_applied is not None:
         request_payload['smartInc'] = smart_inc_applied
+    if open_limit_info is not None:
+        request_payload['openLimit'] = open_limit_info
     if bingx_hedged_mode is not None:
         request_payload['hedgedMode'] = bingx_hedged_mode
     if reduce_only is not None:

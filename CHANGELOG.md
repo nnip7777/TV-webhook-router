@@ -1,3 +1,6 @@
+## 2026.11.21-012
+- **Cell `limit` (USDT notional) for open/add only:** cap order so current position notional + order ≤ limit; already at/over limit → skip `limit_reached`. Close/reduce never capped. Risk/margin checks still run on the capped size. UI `lim` on risk line. BingX + Bybit. Journal `openLimit`.
+
 ## 2026.11.21-011
 - **Taker fee store:** refresh on **server start** (background, journal `fee_rates_refresh`) + reuse for **24h**; persisted `data/fee_rates.json`. No RTT per flip. Fallback Settings only if exchange API fails and no last value.
 

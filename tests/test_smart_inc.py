@@ -33,8 +33,55 @@ from execution import (
     smart_inc_open_qty,
     smart_inc_required_add_usdt,
     smart_inc_tf_minutes,
+    cell_open_limit_usdt,
+    cap_open_add_to_limit,
     _bingx_order_status,
 )  # noqa: E402
+
+
+class CellOpenLimitTest(unittest.TestCase):
+    def test_parse_limit(self):
+        self.assertIsNone(cell_open_limit_usdt({}))
+        self.assertIsNone(cell_open_limit_usdt({'limit': ''}))
+        self.assertIsNone(cell_open_limit_usdt({'limit': '0'}))
+        self.assertEqual(cell_open_limit_usdt({'limit': '5000'}), 5000.0)
+
+    def test_off_when_no_limit(self):
+        r = cap_open_add_to_limit(1000, 'usdt', 3.5, 0, None)
+        self.assertEqual(r['action'], 'ok')
+        self.assertEqual(r['qty'], 1000)
+
+    def test_open_within_limit_ok(self):
+        # limit 5000, flat, order 3000 → ok
+        r = cap_open_add_to_limit(3000, 'usdt', 3.5, 0, 5000)
+        self.assertEqual(r['action'], 'ok')
+        self.assertEqual(r['qty'], 3000)
+
+    def test_open_capped_to_remaining(self):
+        # limit 5000, current 4000, order 3000 → cap to 1000
+        r = cap_open_add_to_limit(3000, 'usdt', 3.5, 4000, 5000)
+        self.assertEqual(r['action'], 'capped')
+        self.assertEqual(r['qty'], 1000)
+
+    def test_already_at_limit_skips(self):
+        r = cap_open_add_to_limit(100, 'usdt', 3.5, 5000, 5000)
+        self.assertEqual(r['action'], 'skip')
+        self.assertEqual(r['reason'], 'limit_reached')
+
+    def test_over_limit_skips(self):
+        r = cap_open_add_to_limit(100, 'usdt', 3.5, 6000, 5000)
+        self.assertEqual(r['action'], 'skip')
+
+    def test_contracts_capped_with_mark(self):
+        # current 4000, limit 5000, allowed 1000, mark 2.5 → 400 contracts
+        r = cap_open_add_to_limit(2000, 'contracts', 2.5, 4000, 5000)
+        self.assertEqual(r['action'], 'capped')
+        self.assertAlmostEqual(float(r['qty']), 400.0, places=6)
+
+    def test_contracts_no_mark_allows(self):
+        r = cap_open_add_to_limit(100, 'contracts', 0, 0, 5000)
+        self.assertEqual(r['action'], 'ok')
+        self.assertEqual(r.get('note'), 'no_mark_for_limit')
 
 
 class SmartIncAvgTolTest(unittest.TestCase):
