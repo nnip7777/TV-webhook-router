@@ -127,8 +127,23 @@ class FlipCloseNetPnlTest(unittest.TestCase):
 
     def test_bad_inputs_zero(self):
         net = flip_close_net_pnl(None, None, None, '')
-        self.assertAlmostEqual(net['netPnl'], 0.0, places=9)
-        self.assertFalse(should_keep_opposite_on_cross(net['netPnl']))
+        self.assertIsNone(net['netPnl'])
+        self.assertIsNone(net['decisionPnl'])
+        self.assertTrue(net['upnlUnknown'])
+        self.assertFalse(should_keep_opposite_on_cross(net['decisionPnl']))
+
+    def test_unknown_upnl_with_exit_fee_closes(self):
+        # Unknown upnl must not become 0.0 → decisionPnl=−exit_fee → keep.
+        net = flip_close_net_pnl(None, 0, 100.0, fee_rate_pct=0.2, fee_source='test')
+        self.assertTrue(net['upnlUnknown'])
+        self.assertIsNone(net['decisionPnl'])
+        self.assertFalse(should_keep_opposite_on_cross(net['decisionPnl']))
+
+    def test_zero_upnl_is_known(self):
+        net = flip_close_net_pnl(0.0, 0, 100.0, fee_rate_pct=0.2, fee_source='test')
+        self.assertFalse(net['upnlUnknown'])
+        self.assertAlmostEqual(net['decisionPnl'], -0.2, places=9)
+        self.assertTrue(should_keep_opposite_on_cross(net['decisionPnl']))
 
 
 class BingxCrossSymbolsTest(unittest.TestCase):
@@ -160,9 +175,9 @@ class BingxPositionUpnlTest(unittest.TestCase):
         self.assertEqual(_bingx_position_upnl({'unrealizedPnl': 0}), 0.0)
 
     def test_unknown_fails_closed(self):
-        self.assertEqual(_bingx_position_upnl({}), 0.0)
-        self.assertEqual(_bingx_position_upnl(None), 0.0)
-        self.assertEqual(_bingx_position_upnl({'foo': 1}), 0.0)
+        self.assertIsNone(_bingx_position_upnl({}))
+        self.assertIsNone(_bingx_position_upnl(None))
+        self.assertIsNone(_bingx_position_upnl({'foo': 1}))
 
 
 class BingxSetMarginTypeWireEnumTest(unittest.TestCase):

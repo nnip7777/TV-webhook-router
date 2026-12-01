@@ -1,3 +1,6 @@
+## 2026.11.21-017
+- **Audit wave 1 (correctness, live-trading risk):** (1) **same-bar / avg_in_range / need_below_min no longer block the flip close** — like `limit` C-A, close/keep of an opposite leg always runs; only the open/add is suppressed (`openSkippedBySmartInc`). (2) **limit probe failure no longer cancels close** — probe exception or one-way `BUY/SELL` side mismatch → `open_limit_skip` fail-open, `_run` decides; BingX probe normalizes `BUY→LONG`/`SELL→SHORT`. (3) **Bybit avg_tol qty units** — avg_tol `need` is contracts and is now placed as `contracts` (was sent as `usdt` → order undersized ~price×). (4) **unknown upnl → close, not keep** — `flip_close_net_pnl` returns `decisionPnl=None` (fails toward close) instead of coercing to 0 → −exitFee → keep; `_bingx_position_upnl` unknown → `None`. Journal keeps `openSkippedByLimit` on limit-early-return too. 142 tests OK.
+
 ## 2026.11.21-016
 - **Webhook timeout fix (C):** split catalogs out of routing.json → `config/symbol_limits.json` + `config/lookup_symbols.json` (routing 13MB→14KB). mtime config cache; persist w_tal in background after 202; save catalogs only on lookup sync (`write_catalogs=True`). Webhook answer ~2ms, persist ~9ms (was load 3.2s + save 3.8s > TV timeout). Backup/restore includes sidecars.
 

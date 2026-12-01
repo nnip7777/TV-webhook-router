@@ -681,5 +681,307 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(FakeBingXBroker.last_prepared_qty, 150)
 
 
+class FlipFakeBingXBroker:
+    """Stateful fake for live flip paths: one LONG leg, close flips `closed`."""
+
+    instances = []
+    get_positions_failures_left = 0  # shared budget: raise in get_positions
+
+    def __init__(self, *args, **kwargs):
+        self.calls = []
+        self.closed = False
+        FlipFakeBingXBroker.instances.append(self)
+
+    def prepare_limit_order(self, symbol, side, qty, price=None, qty_kind='contracts'):
+        self.calls.append(('prepare', str(side).lower(), qty, qty_kind))
+        return {
+            'price': price or 100,
+            'symbol': symbol,
+            'side': side,
+            'quantity': qty,
+            'quoteOrderQty': qty,
+            'qtyKind': qty_kind,
+            'contract': {
+                'symbol': symbol,
+                'pricePrecision': 2,
+                'quantityPrecision': 3,
+                'asset': 'USDT',
+                'displayName': 'TEST',
+            },
+            'bookTicker': {},
+            'depthPlan': {},
+        }
+
+    def get_position_mode(self):
+        return {'data': {'dualSidePosition': 'true'}}
+
+    def set_position_mode(self, *args, **kwargs):
+        return {'data': {'dualSidePosition': 'true'}}
+
+    def get_positions(self, symbol=None):
+        self.calls.append(('get_positions', symbol))
+        if FlipFakeBingXBroker.get_positions_failures_left > 0:
+            FlipFakeBingXBroker.get_positions_failures_left -= 1
+            raise RuntimeError('probe down')
+        if self.closed:
+            return {'data': []}
+        return {'data': [{
+            'symbol': 'TESTUSDT',
+            'positionSide': 'LONG',
+            'positionAmt': '2',
+            'positionValue': '200',
+            'markPrice': '100',
+            'entryPrice': '100',
+            'avgPrice': '100',
+            'unrealizedProfit': '5.0',
+            'available': '2',
+        }]}
+
+    def place_limit_order(self, prepared, position_side=None, reduce_only=None, client_order_id=None, time_in_force=None):
+        self.calls.append(('place', str(prepared.get('side')).lower(), str(position_side), bool(reduce_only)))
+        if str(position_side or '').upper() == 'LONG':
+            self.closed = True
+        executed = prepared.get('quantity') or prepared.get('quoteOrderQty')
+        return {'code': 0, 'msg': 'success', 'data': {'order': {
+            'orderId': 'o1',
+            'symbol': prepared.get('symbol'),
+            'side': prepared.get('side'),
+            'positionSide': position_side,
+            'price': '100',
+            'origQty': str(executed),
+            'executedQty': str(executed),
+            'avgPrice': '100',
+            'status': 'FILLED',
+            'type': 'LIMIT',
+            'timeInForce': 'IOC',
+            'reduceOnly': bool(reduce_only),
+        }}}
+
+    def get_order(self, symbol, order_id=None):
+        return {'code': 0, 'data': {'order': {
+            'orderId': order_id or 'o1',
+            'status': 'FILLED',
+            'origQty': '2',
+            'executedQty': '2',
+            'avgPrice': '100',
+            'price': '100',
+        }}}
+
+    def cancel_order(self, symbol, order_id=None):
+        return {'code': 0}
+
+    def get_balance(self):
+        return {'data': {'balance': [{'availableBalance': '1000', 'balance': '1000'}]}}
+
+    def set_margin_type(self, symbol, margin_type):
+        return {'code': 0}
+
+    def adjust_isolated_margin(self, *args, **kwargs):
+        return {'code': 0}
+
+
+class ExecuteBingXFlipSkipTest(unittest.TestCase):
+    """Fix 1: smart-inc skip suppresses only open; close/keep still runs.
+    Fix 2: limit probe failure must not cancel the close."""
+
+    def setUp(self):
+        self._orig = {}
+        for name in ('BingXBroker', 'bars_since_last_fill', 'sync_exchange_fills',
+                     'open_lot_entry_fees', 'fetch_taker_fee_rate_pct', '_bingx_fetch_actual_fills'):
+            self._orig[name] = getattr(execution, name)
+        execution.BingXBroker = FlipFakeBingXBroker
+        execution.sync_exchange_fills = lambda *a, **k: {}
+        execution.open_lot_entry_fees = lambda *a, **k: 0.0
+        execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
+        execution._bingx_fetch_actual_fills = lambda *a, **k: {'fills': []}
+        FlipFakeBingXBroker.instances = []
+        FlipFakeBingXBroker.get_positions_failures_left = 0
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(execution, name, fn)
+
+    def _destination(self, **extra):
+        dest = {
+            'broker': 'bingx',
+            'symbol': 'TEST-USDT',
+            'signalMode': 'target-direction',
+            'targetDirection': 'short',
+            'qtyMode': 'fixed',
+            'qty': 75,
+            'qtyKind': 'usdt',
+            'openQtyKind': 'usdt',
+            'smartInc': True,
+            'executionMode': 'maker',
+            'dryRun': False,
+        }
+        dest.update(extra)
+        return dest
+
+    def _payload(self, side='2short'):
+        return {'sourceTicker': 'SRC', 'side': side, 'qty': 1}
+
+    def _place_calls(self):
+        return [c for inst in FlipFakeBingXBroker.instances for c in inst.calls if c[0] == 'place']
+
+    def test_same_bar_live_closes_opposite_then_skips_open(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 0.0
+        import asyncio
+        result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
+        places = self._place_calls()
+        # Close of the opposite LONG leg must have been placed...
+        self.assertTrue(any(p[2] == 'LONG' for p in places), f'no close placed: {places}')
+        # ...and the SHORT open must NOT.
+        self.assertFalse(any(p[2] == 'SHORT' for p in places), f'open placed: {places}')
+        req = result['request']
+        self.assertTrue(req.get('openSkippedBySmartInc'))
+        self.assertEqual(req.get('nettingAction'), 'target_direction_close_opposite_then_open_target')
+        self.assertEqual(req.get('skipReason'), 'smart_inc_same_bar')
+
+    def test_same_bar_live_no_opposite_skips_open_only(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 0.0
+        FlipFakeBingXBroker.get_positions_failures_left = 0
+
+        class FlatBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': []}
+
+        execution.BingXBroker = FlatBroker
+        import asyncio
+        result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
+        self.assertEqual(self._place_calls(), [])
+        self.assertTrue(result['request'].get('openSkippedBySmartInc'))
+        self.assertEqual(result['results'].get('skipReason'), 'smart_inc_same_bar')
+
+    def test_limit_probe_fail_still_closes(self):
+        # Fix 2: probe raises → _has_opposite unknown → open_limit_skip must
+        # still let the close run instead of early-returning limit_reached.
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
+        FlipFakeBingXBroker.get_positions_failures_left = 1
+        import asyncio
+        result = asyncio.run(execution._execute_bingx(
+            self._payload(), self._destination(limit=10)))
+        places = self._place_calls()
+        self.assertTrue(any(p[2] == 'LONG' for p in places), f'no close placed: {places}')
+        self.assertFalse(any(p[2] == 'SHORT' for p in places), f'open placed: {places}')
+        req = result['request']
+        self.assertTrue(req.get('openSkippedByLimit'))
+        self.assertEqual(req.get('nettingAction'), 'target_direction_close_opposite_then_open_target')
+
+    def test_limit_no_opposite_still_skips_open(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
+
+        class FlatBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': []}
+
+        execution.BingXBroker = FlatBroker
+        import asyncio
+        result = asyncio.run(execution._execute_bingx(
+            self._payload(), self._destination(limit=10)))
+        self.assertEqual(self._place_calls(), [])
+        self.assertTrue(result['request'].get('openSkippedByLimit'))
+
+
+class FakeBybitBroker:
+    """Minimal Bybit fake: records place_order(qty_kind) for avg_tol units."""
+
+    last_qty = None
+    last_qty_kind = None
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def get_positions(self, category=None, symbol=None):
+        return {'result': {'list': [{
+            'symbol': symbol or 'XAUTUSDT',
+            'side': 'Buy',
+            'size': '1',
+            'avgPrice': '90',
+            'entryPrice': '90',
+            'markPrice': '100',
+            'positionIdx': 0,
+            'unrealisedPnl': '10',
+            'leverage': '5',
+        }]}}
+
+    def get_nearest_price(self, symbol, side, category=None):
+        # '0' → walk_ioc market fallback (single place_order, no poll).
+        return '0'
+
+    def place_order(self, symbol=None, side=None, qty=None, category=None,
+                    order_type=None, price=None, reduce_only=None, position_idx=None,
+                    qty_kind='contracts'):
+        FakeBybitBroker.last_qty = qty
+        FakeBybitBroker.last_qty_kind = qty_kind
+        return {'retCode': 0, 'retMsg': 'OK', 'result': {'orderId': 'b1'}}
+
+
+class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
+    """Fix 3: Bybit avg_tol need is contracts — must be placed as contracts."""
+
+    def setUp(self):
+        self._orig = {}
+        for name in ('BybitBroker', 'bars_since_last_fill', 'sync_exchange_fills',
+                     'fetch_taker_fee_rate_pct'):
+            self._orig[name] = getattr(execution, name)
+        execution.BybitBroker = FakeBybitBroker
+        execution.sync_exchange_fills = lambda *a, **k: {}
+        execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
+        FakeBybitBroker.last_qty = None
+        FakeBybitBroker.last_qty_kind = None
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(execution, name, fn)
+
+    def _destination(self, **extra):
+        dest = {
+            'broker': 'bybit',
+            'symbol': 'XAUTUSDT',
+            'signalMode': 'target-direction',
+            'qtyMode': 'fixed',
+            'qty': 1,
+            'qtyKind': 'usdt',  # bug trigger: avg_tol need is contracts
+            'smartInc': True,
+            'smartIncTol': 2.0,
+            'smartIncTf': 60,
+            'executionMode': 'limit',
+            'price': 100,
+            'dryRun': False,
+        }
+        dest.update(extra)
+        return dest
+
+    def _payload(self):
+        return {'sourceTicker': 'SRC', 'side': '2long', 'qty': 1, 'tal': 2, 'w_tal': 3}
+
+    def test_avg_tol_places_contracts(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
+        import asyncio
+        result = asyncio.run(execution._execute_bybit(self._payload(), self._destination()))
+        self.assertNotIn('error', result)
+        # need = 1 × (|90−100| − tal_eff 4) / 4 = 1.5 contracts
+        self.assertAlmostEqual(float(FakeBybitBroker.last_qty), 1.5, places=6)
+        self.assertEqual(FakeBybitBroker.last_qty_kind, 'contracts')
+        self.assertEqual(result['request']['smartInc']['mode'], 'avg_tol')
+
+    def test_same_bar_dry_run_still_skips(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 0.0
+
+        class ExplodingBroker:
+            def __init__(self, *a, **k):
+                raise AssertionError('client must not be created on dry-run skip')
+
+        execution.BybitBroker = ExplodingBroker
+        import asyncio
+        dest = self._destination(smartIncTol=None, dryRun=True)
+        result = asyncio.run(execution._execute_bybit(self._payload(), dest))
+        self.assertTrue(result.get('skipped'))
+        self.assertEqual(result['results']['reason'], 'smart_inc_same_bar')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

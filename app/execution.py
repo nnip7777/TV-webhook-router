@@ -253,11 +253,14 @@ def flip_close_net_pnl(
     decisionPnl = upnl − exit taker fee  — used for keep vs close (entry fees are sunk).
     netPnl = upnl − entry fees − exit fee — full trade view for journal only.
     Exit rate: live exchange taker fee, fallback Settings FLIP_FEE_RATE_PCT.
+    Unknown/invalid upnl → decisionPnl=None (fails toward close, never keep).
     """
+    upnl_known = True
     try:
-        upnl = float(unrealised_pnl or 0)
+        upnl = float(unrealised_pnl)
     except (TypeError, ValueError):
         upnl = 0.0
+        upnl_known = False
     try:
         entry = abs(float(entry_fees or 0))
     except (TypeError, ValueError):
@@ -272,10 +275,11 @@ def flip_close_net_pnl(
         rate_pct = max(0.0, float(fee_rate_pct))
         source = fee_source or 'explicit'
     exit_fee = notional_abs * rate_pct / 100.0
-    decision = upnl - exit_fee
-    net = upnl - entry - exit_fee
+    decision = (upnl - exit_fee) if upnl_known else None
+    net = (upnl - entry - exit_fee) if upnl_known else None
     return {
         'upnl': upnl,
+        'upnlUnknown': not upnl_known,
         'entryFees': entry,
         'exitFeeEst': exit_fee,
         'feeRatePct': rate_pct,
@@ -679,10 +683,10 @@ def bingx_cross_symbols(config: Dict[str, Any], broker: str = 'bingx') -> set:
     return out
 
 
-def _bingx_position_upnl(row: Any) -> float:
-    """Best-effort unrealised PnL from a BingX position row; unknown → 0.0 (fail-closed: close)."""
+def _bingx_position_upnl(row: Any) -> float | None:
+    """Best-effort unrealised PnL from a BingX position row; unknown → None (fail toward close)."""
     if not isinstance(row, dict):
-        return 0.0
+        return None
     for key in (
         'unrealizedProfit',
         'unrealisedPnl',
@@ -697,7 +701,7 @@ def _bingx_position_upnl(row: Any) -> float:
                 return float(value)
             except Exception:
                 continue
-    return 0.0
+    return None
 
 
 @dataclass
@@ -1070,6 +1074,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
         _cur_notional = 0.0
         _mark = 0.0
         _has_opposite = False
+        _probe_failed = False
         try:
             _probe = BybitBroker(testnet=bool(destination.get('testnet', False)))
             _prows = _bybit_position_rows(_probe.get_positions(category=category, symbol=symbol))
@@ -1104,13 +1109,14 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         _has_opposite = True
                         break
         except Exception:
-            pass
+            _probe_failed = True
         _cap_kind = qty_kind
         _cap = cap_open_add_to_limit(quantity, _cap_kind, _mark, _cur_notional, open_limit)
         open_limit_info = _cap
         if _cap.get('action') == 'skip':
-            if signal_mode == 'target-direction' and target_direction and _has_opposite:
-                # A: opposite exists — close/keep still runs; only open/add is limited.
+            if signal_mode == 'target-direction' and target_direction and (_has_opposite or _probe_failed):
+                # A: opposite exists (or probe failed — _run's own get_positions
+                # decides) — close/keep still runs; only open/add is limited.
                 open_limit_skip = True
             else:
                 request_payload_skipped = {
@@ -1122,6 +1128,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     'signalMode': signal_mode,
                     'targetDirection': target_direction,
                     'openLimit': _cap,
+                    'openSkippedByLimit': True,
                 }
                 return {
                     'broker': broker,
@@ -1171,26 +1178,32 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
     if risk_control_enabled:
         request_payload['riskPct'] = risk_pct
 
+    # Smart-inc skip suppresses only the open/add — close/keep of an opposite leg
+    # must still run (same rule as open_limit_skip / C-A).
+    smart_inc_skip_reason = None
     if smart_inc_skip:
-        _reason = 'smart_inc_avg_in_range'
+        smart_inc_skip_reason = 'smart_inc_avg_in_range'
         if smart_inc_applied and smart_inc_applied.get('reason') in ('need_below_min_qty', 'need_below_min_usdt'):
-            _reason = 'smart_inc_need_below_min'
+            smart_inc_skip_reason = 'smart_inc_need_below_min'
         elif smart_inc_applied and smart_inc_applied.get('mode') in ('hours', 'bars'):
-            _reason = 'smart_inc_same_bar'
-        return {
-            'broker': broker,
-            'symbol': symbol,
-            'category': category,
-            'qty': quantity,
-            'request': request_payload,
-            'skipped': True,
-            'skipReason': _reason,
-            'results': {
+            smart_inc_skip_reason = 'smart_inc_same_bar'
+        request_payload['openSkippedBySmartInc'] = True
+        request_payload['skipReason'] = smart_inc_skip_reason
+        if dry_run:
+            return {
+                'broker': broker,
+                'symbol': symbol,
+                'category': category,
+                'qty': quantity,
+                'request': request_payload,
                 'skipped': True,
-                'reason': _reason,
-                'smartInc': smart_inc_applied,
-            },
-        }
+                'skipReason': smart_inc_skip_reason,
+                'results': {
+                    'skipped': True,
+                    'reason': smart_inc_skip_reason,
+                    'smartInc': smart_inc_applied,
+                },
+            }
 
     if dry_run:
         return {
@@ -1311,6 +1324,8 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 short_upnl = 0.0
                 long_notional = 0.0
                 short_notional = 0.0
+                long_upnl_unknown = False
+                short_upnl_unknown = False
                 observed_position_indexes = set()
                 for row in rows:
                     if not isinstance(row, dict):
@@ -1328,9 +1343,9 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     observed_position_indexes.add(row_idx)
                     row_side = str(row.get('side') or '').strip().lower()
                     try:
-                        row_upnl = float(row.get('unrealisedPnl') or 0)
+                        row_upnl = float(row.get('unrealisedPnl'))
                     except Exception:
-                        row_upnl = 0.0
+                        row_upnl = None
                     row_mark = 0.0
                     for _pk in ('markPrice', 'entryPrice'):
                         try:
@@ -1342,13 +1357,15 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     row_notional = size * row_mark
                     if row_side == 'buy' and size > 0:
                         long_size += size
-                        long_upnl += row_upnl
+                        long_upnl += row_upnl or 0.0
+                        long_upnl_unknown = long_upnl_unknown or row_upnl is None
                         long_notional += row_notional
                         if row_idx:
                             long_idx = row_idx
                     elif row_side == 'sell' and size > 0:
                         short_size += size
-                        short_upnl += row_upnl
+                        short_upnl += row_upnl or 0.0
+                        short_upnl_unknown = short_upnl_unknown or row_upnl is None
                         short_notional += row_notional
                         if row_idx:
                             short_idx = row_idx
@@ -1375,7 +1392,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     close_qty = short_size
                     close_side = 'buy'
                     close_position_idx = (short_idx or 2) if hedged_mode_detected else None
-                    opposite_upnl = short_upnl
+                    opposite_upnl = None if short_upnl_unknown else short_upnl
                     opposite_notional = short_notional
                     opposite_open_side = 'sell'
                 elif target_direction == 'short' and long_size > 0:
@@ -1383,7 +1400,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     close_qty = long_size
                     close_side = 'sell'
                     close_position_idx = (long_idx or 1) if hedged_mode_detected else None
-                    opposite_upnl = long_upnl
+                    opposite_upnl = None if long_upnl_unknown else long_upnl
                     opposite_notional = long_notional
                     opposite_open_side = 'buy'
                 else:
@@ -1483,8 +1500,9 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
             # Pre-trade risk: ensure margin so riskRate ≈ riskPct%.
             # Isolated path always (hedge checkbox does not switch to cross margin).
+            # Skip when open/add is suppressed — no order to margin for.
             margin_idx = None if position_idx in (None, '') else int(position_idx)
-            if risk_control_enabled and not reduce_only and str(side).lower() in ('buy', 'sell'):
+            if risk_control_enabled and not reduce_only and not smart_inc_skip and str(side).lower() in ('buy', 'sell'):
                 wallet = client.get_wallet_balance()
                 equity = _bybit_account_equity(wallet)
                 available = _bybit_account_available(wallet)
@@ -1567,15 +1585,21 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
             # Bybit open/add: place CONTRACTS as sized (hours/avg_tol) — no
             # contracts→USDT→contracts round-trip (precision dies vs minQty=0.002).
-            # Close/reduce is contracts too. NOTE: qty_kind is closed over from
-            # _execute_bybit — do NOT assign it here (nested _run UnboundLocalError).
-            order_qty_kind = qty_kind
+            # avg_tol `need` is contracts regardless of cell qtyKind — force the
+            # wire unit (mirror BingX request_qty_kind at avg_tol). Close/reduce is
+            # contracts too. NOTE: qty_kind is closed over from _execute_bybit —
+            # do NOT assign it here (nested _run UnboundLocalError).
+            order_qty_kind = 'contracts' if (smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol') else qty_kind
             order_qty = quantity
 
-            # A: limit blocked open/add but close/keep already ran — do not place open.
-            if open_limit_skip and not reduce_only:
-                request_payload['openLimit'] = open_limit_info
-                request_payload['openSkippedByLimit'] = True
+            # A: limit/smart-inc blocked open/add but close/keep already ran — do not place open.
+            if (open_limit_skip or smart_inc_skip) and not reduce_only:
+                if open_limit_skip:
+                    request_payload['openLimit'] = open_limit_info
+                    request_payload['openSkippedByLimit'] = True
+                if smart_inc_skip:
+                    request_payload['openSkippedBySmartInc'] = True
+                _open_skip_reason = 'limit_reached' if open_limit_skip else smart_inc_skip_reason
                 close_done = bool(request_payload.get('closeOppositeResult')) or str(request_payload.get('nettingAction') or '') == 'target_direction_close_opposite_then_open_target'
                 if close_done and isinstance(close_order_result, dict) and close_order_result.get('retCode') in (None, 0, '0'):
                     # Close succeeded; open was limited — report close result.
@@ -1587,14 +1611,15 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     'qty': quantity,
                     'request': request_payload,
                     'skipped': True,
-                    'skipReason': 'limit_reached',
+                    'skipReason': _open_skip_reason,
                     'results': {
                         'skipped': True,
-                        'reason': 'limit_reached',
+                        'reason': _open_skip_reason,
                         'openLimit': open_limit_info,
                         'nettingAction': request_payload.get('nettingAction'),
                         'keepOpposite': request_payload.get('keepOpposite'),
                         'closeOpposite': request_payload.get('closeOpposite'),
+                        'smartInc': smart_inc_applied,
                     },
                 }
 
@@ -2775,13 +2800,20 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
         _cur_notional = 0.0
         _mark = 0.0
         _has_opposite = False
+        _probe_failed = False
         try:
             _probe = BingXBroker(testnet=testnet)
             _prows = _bingx_position_rows(_probe.get_positions(symbol), symbol)
             _want = 'LONG' if (target_direction == 'long' or side == 'buy') else 'SHORT'
             _opp = 'SHORT' if _want == 'LONG' else 'LONG'
+
+            def _norm_pos_side(raw: Any) -> str:
+                # one-way rows carry side BUY/SELL; hedge rows carry positionSide LONG/SHORT.
+                rs = str(raw or '').upper()
+                return {'BUY': 'LONG', 'SELL': 'SHORT'}.get(rs, rs)
+
             for _row in _prows:
-                _rs = str(_row.get('positionSide') or _row.get('side') or '').upper()
+                _rs = _norm_pos_side(_row.get('positionSide') or _row.get('side'))
                 _sz = _bingx_position_qty(_row)
                 if _sz <= 0:
                     continue
@@ -2817,18 +2849,19 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 break
             if not _has_opposite:
                 for _row in _prows:
-                    _rs = str(_row.get('positionSide') or _row.get('side') or '').upper()
+                    _rs = _norm_pos_side(_row.get('positionSide') or _row.get('side'))
                     if _rs == _opp and _bingx_position_qty(_row) > 0:
                         _has_opposite = True
                         break
         except Exception:
-            pass
+            _probe_failed = True
         _cap_kind = request_qty_kind
         _cap = cap_open_add_to_limit(quantity, _cap_kind, _mark, _cur_notional, open_limit)
         open_limit_info = _cap
         if _cap.get('action') == 'skip':
-            if signal_mode == 'target-direction' and target_direction and _has_opposite:
-                # A: opposite exists — close/keep still runs; only open/add is limited.
+            if signal_mode == 'target-direction' and target_direction and (_has_opposite or _probe_failed):
+                # A: opposite exists (or probe failed — _run's own get_positions
+                # decides) — close/keep still runs; only open/add is limited.
                 open_limit_skip = True
             else:
                 return {
@@ -2846,6 +2879,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         'targetDirection': target_direction,
                         'stage': 'open_limit_skip',
                         'openLimit': _cap,
+                        'openSkippedByLimit': True,
                     },
                     'skipped': True,
                     'skipReason': 'limit_reached',
@@ -2900,28 +2934,35 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
         if not trace or trace[-1] != name:
             trace.append(name)
 
+    # Smart-inc skip suppresses only the open/add — close/keep of an opposite leg
+    # must still run (same rule as open_limit_skip / C-A).
+    smart_inc_skip_reason = None
     if smart_inc_skip:
-        _reason = 'smart_inc_avg_in_range'
-        if smart_inc_applied and smart_inc_applied.get('reason') == 'need_below_min_qty':
-            _reason = 'smart_inc_need_below_min_qty'
+        smart_inc_skip_reason = 'smart_inc_avg_in_range'
+        if smart_inc_applied and smart_inc_applied.get('reason') in ('need_below_min_qty', 'need_below_min_usdt'):
+            smart_inc_skip_reason = 'smart_inc_need_below_min'
         elif smart_inc_applied and smart_inc_applied.get('mode') in ('hours', 'bars'):
-            _reason = 'smart_inc_same_bar'
+            smart_inc_skip_reason = 'smart_inc_same_bar'
+        request_payload['openSkippedBySmartInc'] = True
+        request_payload['skipReason'] = smart_inc_skip_reason
         _set_stage('smart_inc_skip')
-        return {
-            'broker': broker,
-            'symbol': symbol,
-            'category': category,
-            'qty': quantity,
-            'request': request_payload,
-            'skipped': True,
-            'results': {
+        if dry_run:
+            return {
+                'broker': broker,
+                'symbol': symbol,
+                'category': category,
+                'qty': quantity,
+                'request': request_payload,
                 'skipped': True,
-                'reason': _reason,
-                'smartInc': smart_inc_applied,
-            },
-        }
+                'skipReason': smart_inc_skip_reason,
+                'results': {
+                    'skipped': True,
+                    'reason': smart_inc_skip_reason,
+                    'smartInc': smart_inc_applied,
+                },
+            }
 
-    if execution_mode == 'market':
+    if execution_mode == 'market' and not smart_inc_skip:
         error = 'Only limit orders are supported by BingX broker'
         return {
             'broker': broker,
@@ -3453,8 +3494,9 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
             # Simple open/add: top up risk margin BEFORE placing.
             # close-then-open: skip here (frees margin first); ensure before target open below.
+            # smart_inc_skip: no open to place — skip margin top-up too.
             pretrade_aborted = False
-            if not target_mode_close_then_open and risk_control_enabled and not dry_run:
+            if not target_mode_close_then_open and risk_control_enabled and not dry_run and not smart_inc_skip:
                 pre_abort = _ensure_pretrade_margin(
                     api_position_side if api_position_side != 'BOTH' else requested_position_side
                 )
@@ -3682,14 +3724,20 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         stage_prefix='target_close_initial_',
                     )
                     order_attempts = [{**item, 'phase': 'target-close-initial'} for item in order_attempts]
-            elif open_limit_skip:
-                # A: no opposite to close — open/add limited, nothing else to do.
-                request_payload['openLimit'] = open_limit_info
-                request_payload['openSkippedByLimit'] = True
+            elif open_limit_skip or smart_inc_skip:
+                # A: no opposite to close — open/add suppressed (limit / smart-inc), nothing else to do.
+                if open_limit_skip:
+                    request_payload['openLimit'] = open_limit_info
+                    request_payload['openSkippedByLimit'] = True
+                if smart_inc_skip:
+                    request_payload['openSkippedBySmartInc'] = True
+                _open_skip_reason = 'limit_reached' if open_limit_skip else smart_inc_skip_reason
                 result = {
                     'code': 0,
-                    'msg': 'open skipped by cell limit',
-                    'openLimitSkip': True,
+                    'msg': f'open skipped: {_open_skip_reason}',
+                    'openLimitSkip': bool(open_limit_skip),
+                    'openSmartIncSkip': bool(smart_inc_skip),
+                    'skipReason': _open_skip_reason,
                 }
                 final_order_row = {}
                 remaining_qty = '0'
@@ -3795,11 +3843,14 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         request_payload['targetDirectionCloseVerifyError'] = close_verify_error
 
                 if close_still_open_qty <= 0 and not close_verify_error and isinstance(result, dict) and result.get('code') in (None, 0, '0'):
-                    if open_limit_skip:
-                        # A: close done; open/add blocked by cell limit.
-                        request_payload['openLimit'] = open_limit_info
-                        request_payload['openSkippedByLimit'] = True
-                        _set_stage('open_limit_skip_after_close')
+                    if open_limit_skip or smart_inc_skip:
+                        # A: close done; open/add blocked by cell limit / smart-inc.
+                        if open_limit_skip:
+                            request_payload['openLimit'] = open_limit_info
+                            request_payload['openSkippedByLimit'] = True
+                        if smart_inc_skip:
+                            request_payload['openSkippedBySmartInc'] = True
+                        _set_stage('open_limit_skip_after_close' if open_limit_skip else 'smart_inc_skip_after_close')
                     else:
                         open_side = 'buy' if target_direction == 'long' else 'sell'
                         open_position_side = 'LONG' if target_direction == 'long' else 'SHORT'
