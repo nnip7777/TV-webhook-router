@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -234,7 +235,7 @@ def init_analytics_db() -> Dict[str, Any]:
     path = Path(ANALYTICS_DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             conn.executescript(SCHEMA_SQL)
             _ensure_counter_keys(conn)
     return {'ok': True, 'path': str(path)}
@@ -397,7 +398,7 @@ def ensure_instrument_meta() -> Dict[str, Any]:
     """Fill price_step (cash per 1 price point) for Alor/Finam futures from Alor securities."""
     init_analytics_db()
     try:
-        with _connect() as conn:
+        with _db() as conn:
             _ensure_counter_keys(conn)
             existing = _load_instrument_meta_map(conn)
             symbols = [str(r['symbol']) for r in conn.execute(
@@ -459,7 +460,7 @@ def ensure_instrument_meta() -> Dict[str, Any]:
         return {'ok': False, 'error': str(e), 'updated': 0}
 
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             cols = {r[1] for r in conn.execute('PRAGMA table_info(instrument_meta)')}
             if 'minstep' not in cols:
                 conn.execute('ALTER TABLE instrument_meta ADD COLUMN minstep REAL NOT NULL DEFAULT 1.0')
@@ -527,7 +528,7 @@ def calibrate_price_step_from_trades() -> Dict[str, Any]:
     updated = 0
     try:
         with _DB_LOCK:
-            with _connect() as conn:
+            with _db() as conn:
                 cols = {r[1] for r in conn.execute('PRAGMA table_info(instrument_meta)')}
                 if 'calibrated' not in cols:
                     conn.execute('ALTER TABLE instrument_meta ADD COLUMN calibrated INTEGER NOT NULL DEFAULT 0')
@@ -697,7 +698,7 @@ def performance_stats(brokers: List[str] | None = None, years: List[str] | None 
     meta_note = ensure_instrument_meta()
     calib_note = calibrate_price_step_from_trades()
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             _ensure_counter_keys(conn)
             all_rows = _load_round_trips_joined(conn)
             meta_map = _load_instrument_meta_map(conn)
@@ -847,7 +848,7 @@ def performance_stats(brokers: List[str] | None = None, years: List[str] | None 
 
     by_income: List[Dict[str, Any]] = []
     try:
-        with _connect() as conn:
+        with _db() as conn:
             inc_rows = conn.execute(
                 '''
                 SELECT broker, income_type, asset,
@@ -890,7 +891,7 @@ def performance_stats(brokers: List[str] | None = None, years: List[str] | None 
     open_lots_count = 0
     open_qty = 0.0
     try:
-        with _connect() as conn:
+        with _db() as conn:
             row = conn.execute('SELECT COUNT(*) AS c, COALESCE(SUM(remaining_qty),0) AS q FROM open_lots').fetchone()
             open_lots_count = int(row['c'] or 0)
             open_qty = float(row['q'] or 0.0)
@@ -973,7 +974,7 @@ def analytics_overview(limit: int = 20, brokers: List[str] | None = None, years:
     d_where, d_params = _filter_sql('d', brokers, years, 'd.trade_day')
     inc_where, inc_params = _filter_sql('i', brokers, years, 'i.observed_at')
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             _ensure_counter_keys(conn)
             counters = {
                 str(row['counter_key']): int(row['counter_value'] or 0)
@@ -1118,7 +1119,7 @@ def record_execution_analytics(decision: Dict[str, Any]) -> None:
         return
 
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             _ensure_counter_keys(conn)
             signal_id = _signal_id(decision)
             _upsert_signal(conn, signal_id, decision)
@@ -1128,7 +1129,25 @@ def record_execution_analytics(decision: Dict[str, Any]) -> None:
                 orders, fills = _extract_orders_and_fills(signal_id, execution_id, destination)
                 for order in orders:
                     _upsert_order(conn, order)
+                used_twins: set = set()
                 for fill in fills:
+                    # Same economic fill imported earlier by exchange sync → link
+                    # it to this signal (bars_since_last_fill uses signal time)
+                    # instead of inserting a duplicate row.
+                    twin_id = _find_twin_fill_id(conn, fill, exclude=tuple(used_twins))
+                    if twin_id:
+                        conn.execute(
+                            '''UPDATE fills SET signal_id=?, execution_id=?, order_local_id=?,
+                               phase=?, position_effect=?, source_type=? WHERE fill_id=?''',
+                            (
+                                fill['signal_id'], fill['execution_id'], fill['order_local_id'],
+                                fill['phase'], fill['position_effect'], fill['source_type'], twin_id,
+                            ),
+                        )
+                        used_twins.add(twin_id)
+                        # open_lots/round-trips FK to fills(fill_id) — apply under the twin id.
+                        _apply_fill_to_positions(conn, {**fill, 'fill_id': twin_id})
+                        continue
                     if _insert_fill(conn, fill):
                         _apply_fill_to_positions(conn, fill)
 
@@ -1494,7 +1513,7 @@ def open_lot_entry_fees(broker: str, symbol: str, open_side: str = '') -> float:
         return 0.0
     try:
         with _DB_LOCK:
-            with _connect() as conn:
+            with _db() as conn:
                 if side in ('buy', 'sell'):
                     row = conn.execute(
                         '''
@@ -1546,6 +1565,40 @@ def _logical_fill_exists(conn: sqlite3.Connection, fill: Dict[str, Any]) -> bool
     return False
 
 
+def _find_twin_fill_id(conn: sqlite3.Connection, fill: Dict[str, Any], exclude: tuple = ()) -> str:
+    """fill_id of the same economic fill already imported (exchange sync first).
+
+    Match on broker order id + side/qty/price — time windows do not work here:
+    journal observed_at (order completion) vs exchange trade time can differ by
+    seconds, so `_logical_fill_exists` (±1s) misses the twin and both rows land
+    in fills (duplicate + bars_since_last_fill pollution).
+    """
+    order_id = str(fill.get('broker_order_id') or '').strip()
+    if not order_id:
+        return ''
+    try:
+        qty = float(fill.get('qty') or 0)
+        price = float(fill.get('price') or 0)
+    except Exception:
+        return ''
+    exclude_clause = ''
+    params: List[Any] = [
+        str(fill.get('broker') or ''), str(fill.get('symbol') or ''),
+        str(fill.get('side') or ''), order_id, qty, price,
+    ]
+    if exclude:
+        exclude_clause = f" AND fill_id NOT IN ({','.join('?' * len(exclude))})"
+        params.extend(str(x) for x in exclude)
+    row = conn.execute(
+        f'''SELECT fill_id FROM fills
+           WHERE broker=? AND symbol=? AND side=? AND broker_order_id=?
+             AND abs(qty - ?) < 1e-6 AND abs(price - ?) < 1e-9{exclude_clause}
+           ORDER BY fill_seq, fill_id LIMIT 1''',
+        params,
+    ).fetchone()
+    return str(row['fill_id']) if row else ''
+
+
 def _get_sync_state(conn: sqlite3.Connection, broker: str) -> Dict[str, Any]:
     row = conn.execute(
         'SELECT broker, last_synced_at, cursor, last_imported FROM broker_sync_state WHERE broker=?',
@@ -1579,7 +1632,7 @@ def _set_sync_state(conn: sqlite3.Connection, broker: str, last_synced_at: str, 
 def get_broker_sync_states() -> Dict[str, Dict[str, Any]]:
     init_analytics_db()
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             rows = conn.execute('SELECT broker, last_synced_at, cursor, last_imported FROM broker_sync_state').fetchall()
             return {str(r['broker']): dict(r) for r in rows}
 
@@ -1588,7 +1641,7 @@ def _sync_since_iso(broker: str) -> str:
     """ISO start for incremental fetch: last sync minus 1-day overlap, or full history."""
     full_history_start = '2020-01-01T00:00:00'
     try:
-        with _connect() as conn:
+        with _db() as conn:
             state = _get_sync_state(conn, broker)
     except Exception:
         return full_history_start
@@ -1728,7 +1781,7 @@ def sync_exchange_fills(broker: str, symbol: str, lookback_hours: int = 24, sinc
     try:
         fills = _fetch_broker_fill_rows(broker, symbol=symbol, lookback_hours=lookback_hours, since_iso=since_iso)
         with _DB_LOCK:
-            with _connect() as conn:
+            with _db() as conn:
                 _ensure_counter_keys(conn)
                 imported, skipped = _import_normalized_fills(conn, broker, fills)
                 _refresh_counters(conn)
@@ -1750,7 +1803,7 @@ def sync_account_fills(broker: str, lookback_hours: int = 72) -> Dict[str, Any]:
         skipped = 0
         max_observed = ''
         with _DB_LOCK:
-            with _connect() as conn:
+            with _db() as conn:
                 _ensure_counter_keys(conn)
                 imported, skipped = _import_normalized_fills(conn, broker, fills)
                 for fill in fills:
@@ -1761,7 +1814,7 @@ def sync_account_fills(broker: str, lookback_hours: int = 72) -> Dict[str, Any]:
         now_iso = datetime.now(LOCAL_TZ).isoformat()
         last_synced = max_observed or now_iso
         with _DB_LOCK:
-            with _connect() as conn:
+            with _db() as conn:
                 _set_sync_state(conn, broker, last_synced_at=last_synced, last_imported=imported)
         result = {
             'ok': True,
@@ -1804,7 +1857,7 @@ def sync_exchange_income(broker: str, symbol: str = '', lookback_hours: int = 72
                 rows = [r for r in data if isinstance(r, dict)]
 
                 with _DB_LOCK:
-                    with _connect() as conn:
+                    with _db() as conn:
                         _ensure_counter_keys(conn)
                         for row in rows:
                             trade_id = str(row.get('tradeId') or '')
@@ -1843,7 +1896,7 @@ def sync_exchange_income(broker: str, symbol: str = '', lookback_hours: int = 72
             from finam_adapter import fetch_account_transactions_sync
             rows = [r for r in (fetch_account_transactions_sync(lookback_hours=lookback_hours, since_iso=since_iso) or []) if isinstance(r, dict)]
             with _DB_LOCK:
-                with _connect() as conn:
+                with _db() as conn:
                     _ensure_counter_keys(conn)
                     for row in rows:
                         tx_id = str(row.get('id') or '')
@@ -1889,7 +1942,7 @@ def sync_exchange_income(broker: str, symbol: str = '', lookback_hours: int = 72
 def _sync_all_tracked_symbols() -> Dict[str, Any]:
     """Sync fills from exchange for all broker+symbol pairs seen in analytics."""
     try:
-        with _connect() as conn:
+        with _db() as conn:
             rows = conn.execute(
                 'SELECT DISTINCT broker, symbol FROM executions WHERE broker IS NOT NULL AND symbol IS NOT NULL'
             ).fetchall()
@@ -1921,7 +1974,7 @@ def _sync_all_tracked_symbols() -> Dict[str, Any]:
         sync_exchange_income(broker, symbol, lookback_hours=72)
         if result.get('ok'):
             with _DB_LOCK:
-                with _connect() as conn:
+                with _db() as conn:
                     _set_sync_state(conn, 'bingx:' + symbol, last_synced_at=datetime.now(LOCAL_TZ).isoformat(), last_imported=int(result.get('imported') or 0))
     return {
         'syncedSymbols': len(rows),
@@ -1935,7 +1988,7 @@ def rebuild_analytics() -> Dict[str, Any]:
     init_analytics_db()
     sync_result = _sync_all_tracked_symbols()
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             result = _rebuild_all_locked(conn)
             result['exchangeSync'] = sync_result
             return result
@@ -1946,7 +1999,7 @@ def rebuild_analytics_today() -> Dict[str, Any]:
     sync_result = _sync_all_tracked_symbols()
     today = datetime.now(LOCAL_TZ).date().isoformat()
     with _DB_LOCK:
-        with _connect() as conn:
+        with _db() as conn:
             result = _rebuild_day_locked(conn, today)
             result['exchangeSync'] = sync_result
             result['day'] = today
@@ -1962,6 +2015,20 @@ def _connect() -> sqlite3.Connection:
     conn.execute('PRAGMA foreign_keys=ON')
     conn.execute('PRAGMA temp_store=MEMORY')
     return conn
+
+
+@contextmanager
+def _db():
+    """Commit/rollback like `with _connect()`, but also CLOSE (FD/WAL churn)."""
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _load_fill_rows_with_requests(conn: sqlite3.Connection) -> List[sqlite3.Row]:

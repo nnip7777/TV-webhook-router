@@ -1536,6 +1536,129 @@ def append_journal(entry: Dict[str, Any]) -> None:
         f.write(json.dumps(sanitized, ensure_ascii=False, default=str) + '\n')
 
 
+LOG_ROTATE_MAX_BYTES = 10 * 1024 * 1024
+LOG_ROTATE_KEEP = 4  # rotated files besides the active one (~50MB cap)
+
+
+def _rotate_webhook_log_if_needed() -> None:
+    try:
+        if not LOG_PATH.exists() or LOG_PATH.stat().st_size < LOG_ROTATE_MAX_BYTES:
+            return
+        for idx in range(LOG_ROTATE_KEEP - 1, 0, -1):
+            src = LOG_PATH.with_name(f'{LOG_PATH.stem}.{idx}{LOG_PATH.suffix}')
+            dst = LOG_PATH.with_name(f'{LOG_PATH.stem}.{idx + 1}{LOG_PATH.suffix}')
+            if src.exists():
+                src.replace(dst)
+        LOG_PATH.replace(LOG_PATH.with_name(f'{LOG_PATH.stem}.1{LOG_PATH.suffix}'))
+        for idx in range(LOG_ROTATE_KEEP + 1, LOG_ROTATE_KEEP + 3):
+            LOG_PATH.with_name(f'{LOG_PATH.stem}.{idx}{LOG_PATH.suffix}').unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _append_webhook_log(record: Dict[str, Any]) -> None:
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_webhook_log_if_needed()
+        with LOG_PATH.open('a') as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + '\n')
+    except Exception:
+        pass
+
+
+# Background single-flight: per-webhook threads must not pile up under bursts.
+_SYNC_FILLS_LOCK = threading.Lock()
+_SYNC_FILLS_RUNNING: set = set()
+_PERSIST_WTAL_LOCK = threading.Lock()
+_PERSIST_WTAL_RUNNING = False
+_PERSIST_WTAL_PENDING = None
+_QUEUE_BACKLOG_AT = 0.0
+
+
+def _spawn_sync_fills_bg(decision: Dict[str, Any]) -> None:
+    """Fill sync per (broker, symbol); skip keys already syncing (no thread storm)."""
+    tasks = []
+    seen = set()
+    for dest in ((decision.get('executionResult') or {}).get('destinations') or []):
+        broker = str((dest or {}).get('broker') or '').strip().lower()
+        symbol = str((dest or {}).get('symbol') or '').strip()
+        if broker in ('finam', 'alor'):
+            key = ('account', broker, '')
+        elif broker and symbol:
+            key = ('exchange', broker, symbol)
+        else:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        tasks.append(key)
+    with _SYNC_FILLS_LOCK:
+        fresh = [key for key in tasks if key not in _SYNC_FILLS_RUNNING]
+        _SYNC_FILLS_RUNNING.update(fresh)
+    if not fresh:
+        return
+
+    def _run() -> None:
+        try:
+            for kind, broker, symbol in fresh:
+                try:
+                    if kind == 'account':
+                        sync_account_fills(broker)
+                    else:
+                        sync_exchange_fills(broker, symbol, lookback_hours=48)
+                        sync_exchange_income(broker, symbol, lookback_hours=48)
+                except Exception:
+                    pass
+        finally:
+            with _SYNC_FILLS_LOCK:
+                _SYNC_FILLS_RUNNING.difference_update(fresh)
+
+    threading.Thread(target=_run, daemon=True, name='sync-fills-bg').start()
+
+
+def _spawn_persist_w_tal(cfg: Dict[str, Any], rt: Dict[str, Any], pl: Dict[str, Any]) -> None:
+    """Coalescing persist worker: at most one thread, always the latest values."""
+    global _PERSIST_WTAL_RUNNING, _PERSIST_WTAL_PENDING
+    with _PERSIST_WTAL_LOCK:
+        _PERSIST_WTAL_PENDING = (cfg, rt, pl)
+        if _PERSIST_WTAL_RUNNING:
+            return
+        _PERSIST_WTAL_RUNNING = True
+
+    def _run() -> None:
+        global _PERSIST_WTAL_RUNNING, _PERSIST_WTAL_PENDING
+        while True:
+            with _PERSIST_WTAL_LOCK:
+                args = _PERSIST_WTAL_PENDING
+                _PERSIST_WTAL_PENDING = None
+                if args is None:
+                    _PERSIST_WTAL_RUNNING = False
+                    return
+            try:
+                _persist_cell_w_tal(*args)
+            except Exception:
+                pass
+
+    threading.Thread(target=_run, daemon=True, name='persist-wtal').start()
+
+
+def _journal_queue_backlog(depth: int) -> None:
+    """Rate-limited warning when the single webhook worker falls behind."""
+    global _QUEUE_BACKLOG_AT
+    if depth < 20:
+        return
+    now = time.time()
+    if now - _QUEUE_BACKLOG_AT < 60:
+        return
+    _QUEUE_BACKLOG_AT = now
+    _safe_append_journal({
+        'time': _utcnow_iso(),
+        'kind': 'queue_backlog',
+        'status': 'warning',
+        'details': f'webhook queue depth {depth} — worker may be stalled or slow',
+    })
+
+
 def _route_destinations(materialized: Any) -> List[Dict[str, Any]]:
     if isinstance(materialized, dict):
         destinations = materialized.get('destinations', [])
@@ -1658,7 +1781,6 @@ def _safe_append_journal(entry: Dict[str, Any]) -> None:
         append_journal(entry)
     except Exception:
         try:
-            LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             fallback = {
                 'time': _utcnow_iso(),
                 'kind': 'journal-write-error',
@@ -1666,8 +1788,7 @@ def _safe_append_journal(entry: Dict[str, Any]) -> None:
                 'details': traceback.format_exc()[:2000],
                 'entry': entry,
             }
-            with LOG_PATH.open('a') as f:
-                f.write(json.dumps(fallback, ensure_ascii=False, default=str) + '\n')
+            _append_webhook_log(fallback)
         except Exception:
             pass
 
@@ -2934,7 +3055,7 @@ def _build_destination_for_broker(config: Dict[str, Any], broker_name: str, tick
         if not destination.get('marginType'):
             destination['marginType'] = 'ISOLATED'
 
-    # Cell limit: max position notional (USDT) for open/add; close never capped.
+    # Cell limit: max notional (USDT) of ONE open/add order; over limit -> skip. Close never capped.
     if broker_name in ('bingx', 'bybit'):
         limit_raw = str(options.get('limit', '')).strip().replace('%', '')
         if limit_raw:
@@ -5470,8 +5591,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
 
 
 def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], materialized: Dict[str, Any]) -> None:
-    with LOG_PATH.open('a') as f:
-        f.write(json.dumps(decision, ensure_ascii=False, default=str) + '\n')
+    _append_webhook_log(decision)
 
     try:
         record_execution_analytics(decision)
@@ -5487,24 +5607,7 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             'details': traceback.format_exc()[:2000],
         })
 
-    def _sync_fills_bg():
-        try:
-            destinations = ((decision.get('executionResult') or {}).get('destinations') or [])
-            synced_account = set()
-            for dest in destinations:
-                broker = str(dest.get('broker') or '').strip().lower()
-                symbol = str(dest.get('symbol') or '').strip()
-                if broker in ('finam', 'alor') and broker not in synced_account:
-                    sync_account_fills(broker)
-                    synced_account.add(broker)
-                    continue
-                if broker and symbol:
-                    sync_exchange_fills(broker, symbol, lookback_hours=48)
-                    sync_exchange_income(broker, symbol, lookback_hours=48)
-        except Exception:
-            pass
-
-    threading.Thread(target=_sync_fills_bg, daemon=True).start()
+    _spawn_sync_fills_bg(decision)
 
     origin = str(decision.get('origin') or 'webhook').strip() or 'webhook'
     destination_kind = 'quick-order-destination' if origin == 'quick-order' else 'webhook-destination'
@@ -5798,15 +5901,14 @@ def _webhook_worker_loop() -> None:
                 payload = copy.deepcopy((job or {}).get('payload') or {})
                 route = copy.deepcopy((job or {}).get('route') or {})
                 try:
-                    with LOG_PATH.open('a') as f:
-                        f.write(json.dumps({
-                            'receivedAt': (job or {}).get('receivedAt') or _utcnow_iso(),
-                            'jobId': (job or {}).get('jobId'),
-                            'payload': payload,
-                            'route': route,
-                            'status': 'worker_error',
-                            'error': str(e),
-                        }, ensure_ascii=False, default=str) + '\n')
+                    _append_webhook_log({
+                        'receivedAt': (job or {}).get('receivedAt') or _utcnow_iso(),
+                        'jobId': (job or {}).get('jobId'),
+                        'payload': payload,
+                        'route': route,
+                        'status': 'worker_error',
+                        'error': str(e),
+                    })
                 except Exception:
                     pass
                 try:
@@ -5848,6 +5950,7 @@ def _enqueue_webhook_job(payload: Dict[str, Any], materialized: Dict[str, Any], 
         'queued': True,
         'queueDepth': WEBHOOK_QUEUE.qsize(),
     }
+    _journal_queue_backlog(decision['queueDepth'])
     _append_multi_destination_journal(
         'accepted',
         received_at,
@@ -6763,20 +6866,9 @@ class Handler(BaseHTTPRequestHandler):
         materialized = materialize_route(payload, route, config)
         decision = _enqueue_webhook_job(payload, materialized, config.get('defaultExecution', {}))
 
-        def _persist_w_tal_bg(cfg: Dict[str, Any], rt: Dict[str, Any], pl: Dict[str, Any]) -> None:
-            try:
-                _persist_cell_w_tal(cfg, rt, pl)
-            except Exception:
-                pass
-
-        # Deep-copy routes only — bg thread must not race on destinations.
+        # Deep-copy routes only — bg worker must not race on destinations.
         # Catalogs are shared refs (read-mostly); save_config re-splits them.
-        threading.Thread(
-            target=_persist_w_tal_bg,
-            args=(_clone_config_for_caller(config), copy.deepcopy(route), payload),
-            daemon=True,
-            name='persist-wtal',
-        ).start()
+        _spawn_persist_w_tal(_clone_config_for_caller(config), copy.deepcopy(route), payload)
         return self._json(202, decision)
 
 

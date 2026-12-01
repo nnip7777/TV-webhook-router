@@ -95,7 +95,8 @@ class SmartIncAvgTolTest(unittest.TestCase):
     def test_positive_float(self):
         self.assertEqual(smart_inc_avg_tol({'smartIncTol': '0.01'}), 0.01)
         self.assertEqual(smart_inc_avg_tol({'smartIncTol': '10'}), 10.0)
-        self.assertEqual(smart_inc_avg_tol({'smartIncTol': '10%'}), 10.0)
+        # '%' values are invalid for absolute price steps (footgun: '0.5%' != 0.5 abs).
+        self.assertIsNone(smart_inc_avg_tol({'smartIncTol': '10%'}))
 
     def test_zero_or_invalid(self):
         self.assertIsNone(smart_inc_avg_tol({'smartIncTol': '0'}))
@@ -127,7 +128,8 @@ class SmartIncWindTalTest(unittest.TestCase):
     def test_positive_float(self):
         self.assertEqual(smart_inc_wind_tal({'w_tal': '2.5'}), 2.5)
         self.assertEqual(smart_inc_wind_tal({'Wind_tal': '10'}), 10.0)
-        self.assertEqual(smart_inc_wind_tal({'Wind_tal': '0.005%'}), 0.005)
+        # '%' values are invalid for absolute price steps.
+        self.assertIsNone(smart_inc_wind_tal({'Wind_tal': '0.005%'}))
 
     def test_zero_or_invalid(self):
         self.assertIsNone(smart_inc_wind_tal({'w_tal': '0'}))
@@ -140,7 +142,8 @@ class SmartIncWindMultiplierTest(unittest.TestCase):
     def test_from_payload(self):
         self.assertEqual(smart_inc_wind_multiplier({'w_tal': 2.5}), 2.5)
         self.assertEqual(smart_inc_hook_mult({'tal': 3}, 'tal'), 3.0)
-        self.assertEqual(smart_inc_hook_mult({'w_tal': '2.5%'}, 'w_tal'), 2.5)
+        # '%' values are invalid for hook multipliers (silent abs conversion).
+        self.assertIsNone(smart_inc_hook_mult({'w_tal': '2.5%'}, 'w_tal'))
 
     def test_missing_or_invalid(self):
         self.assertIsNone(smart_inc_wind_multiplier({}))
@@ -679,6 +682,101 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(result['request']['smartInc']['tf'], 15)
         self.assertEqual(result['request']['smartInc']['multiplier'], 2)
         self.assertEqual(FakeBingXBroker.last_prepared_qty, 150)
+
+
+class TwinFillLinkTest(unittest.TestCase):
+    """Fix 5: journal links an exchange-sync twin instead of inserting a duplicate."""
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix='.sqlite3')
+        os.close(fd)
+        self._orig_path = analytics.ANALYTICS_DB_PATH
+        analytics.ANALYTICS_DB_PATH = Path(self.db_path)
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(analytics.SCHEMA_SQL)
+        conn.execute(
+            "INSERT INTO signals(signal_id, received_at, origin, source_ticker) "
+            "VALUES ('exchange-sync:bingx:TEST-USDT', '2026-12-01T10:04:50+00:00', 'exchange_sync', 'TEST-USDT')"
+        )
+        conn.execute(
+            "INSERT INTO executions(execution_id, signal_id, destination_index, received_at, broker, symbol, venue, side, status, dry_run) "
+            "VALUES ('exchange:bingx:TEST-USDT', 'exchange-sync:bingx:TEST-USDT', 0, '2026-12-01T10:04:50+00:00', 'bingx', 'TEST-USDT', 'swap', '', 'exchange_sync', 0)"
+        )
+        conn.execute(
+            "INSERT INTO fills(fill_id, signal_id, execution_id, phase, observed_at, broker, symbol, venue, side, qty, price, broker_order_id, source_type) "
+            "VALUES ('exchange:bingx:TEST-USDT:o123:1', 'exchange-sync:bingx:TEST-USDT', 'exchange:bingx:TEST-USDT', "
+            "'exchange_sync', '2026-12-01T10:04:50+00:00', 'bingx', 'TEST-USDT', 'swap', 'sell', 1, 100, 'o123', 'exchange_sync')"
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        analytics.ANALYTICS_DB_PATH = self._orig_path
+        os.unlink(self.db_path)
+
+    def _conn(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def test_find_twin_by_order_id(self):
+        conn = self._conn()
+        try:
+            fill = {
+                'fill_id': 'job-1:order:primary:1:fill:1', 'broker_order_id': 'o123',
+                'broker': 'bingx', 'symbol': 'TEST-USDT', 'side': 'sell', 'qty': 1, 'price': 100,
+            }
+            self.assertEqual(
+                analytics._find_twin_fill_id(conn, fill),
+                'exchange:bingx:TEST-USDT:o123:1',
+            )
+        finally:
+            conn.close()
+
+    def test_no_twin_on_qty_mismatch(self):
+        conn = self._conn()
+        try:
+            fill = {
+                'fill_id': 'x', 'broker_order_id': 'o123',
+                'broker': 'bingx', 'symbol': 'TEST-USDT', 'side': 'sell', 'qty': 2, 'price': 100,
+            }
+            self.assertEqual(analytics._find_twin_fill_id(conn, fill), '')
+        finally:
+            conn.close()
+
+    def test_record_execution_links_twin_without_duplicate(self):
+        destination = {
+            'broker': 'bingx', 'symbol': 'TEST-USDT', 'category': 'swap', 'qty': 1,
+            'request': {
+                'side': 'sell', 'qty': 1,
+                'orderAttempts': [{
+                    'attempt': 1, 'phase': 'primary', 'orderId': 'o123', 'finalStatus': 'FILLED',
+                    'placedQty': 1, 'placedPrice': 100, 'executedQty': 1, 'remainingQty': '0',
+                    'fills': [{
+                        'qty': 1, 'price': 100, 'commission': 0.01, 'commissionCurrency': 'USDT',
+                        'observedAt': '2026-12-01T10:05:10+00:00',
+                    }],
+                }],
+            },
+        }
+        decision = {
+            'jobId': 'job-1',
+            'receivedAt': '2026-12-01T10:05:00+00:00',
+            'payload': {'sourceTicker': 'SRC', 'side': '2short', 'qty': 1},
+            'executionResult': {'destinations': [destination]},
+        }
+        analytics.record_execution_analytics(decision)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                'SELECT fill_id, signal_id, source_type, order_local_id FROM fills'
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 1, f'duplicate fill inserted: {rows}')
+        self.assertEqual(rows[0]['fill_id'], 'exchange:bingx:TEST-USDT:o123:1')
+        self.assertEqual(rows[0]['signal_id'], 'job-1')
+        self.assertNotEqual(rows[0]['source_type'], 'exchange_sync')
 
 
 class FlipFakeBingXBroker:

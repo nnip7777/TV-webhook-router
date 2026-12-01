@@ -305,8 +305,13 @@ def should_keep_opposite_on_cross(decision_pnl) -> bool:
 def _parse_positive_float(raw: Any) -> float | None:
     if raw in (None, ''):
         return None
+    text = str(raw).strip()
+    # tStep/tal/w_tal are absolute price steps — '%' values are invalid here
+    # (silently stripping '%' turned '0.5%' into absolute 0.5).
+    if '%' in text:
+        return None
     try:
-        v = float(str(raw).replace('%', '').strip())
+        v = float(text)
     except Exception:
         return None
     return v if v > 0 else None
