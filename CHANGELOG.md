@@ -1,3 +1,6 @@
+## 2026.11.21-015
+- **Flip keep/close C:** (A) cell `limit` no longer cancels close — if opposite exists, close/keep still runs; only open/add is skipped (`openSkippedByLimit`). (B) keep vs close uses **decisionPnl = upnl − exit fee** (entry fees sunk, journal-only in `netPnl`). Profitable upnl no longer kept just because historical entry fees exceed it.
+
 ## 2026.11.21-014
 - **Same-bar = absolute TF bars of signal time (not fill time):** `bars_since_last_fill` uses `signals.received_at` for WHR fills + current `_receivedAt` (queued with job). Delayed execution that lands a fill inside the next wall-clock bar no longer falsely skips the new-bar signal. exchange-sync fills still use `observed_at`. Absolute `epoch // (tf*60)` buckets.
 
