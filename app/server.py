@@ -58,11 +58,13 @@ from settings import (
     INSTRUMENTS_PATH,
     JOURNAL_KEEP_WEEKS,
     JOURNAL_LOG_PATH,
+    LOOKUP_SYMBOLS_PATH,
     LOG_PATH,
     OBSERVED_SIGNALS_PATH,
     ROOT,
     SERVER_HOST,
     SERVER_PORT,
+    SYMBOL_LIMITS_PATH,
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_CHAT_ID,
     parse_env_file,
@@ -283,6 +285,165 @@ def load_json(path: Path, default):
     return json.loads(path.read_text())
 
 
+# --- routing.json split + mtime cache (webhook must answer TV in <1s) ---
+# Catalogs (symbolLimits / lookupSymbols) live in sibling JSON files;
+# routing.json keeps brokers-lite + routes only.
+_CONFIG_CACHE: Dict[str, Any] = {'mtime': None, 'data': None}
+_CONFIG_LOCK = threading.Lock()
+_CATALOG_KEYS = ('symbolLimits', 'lookupSymbols')
+
+
+def _split_catalogs(config: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """Return (routing_without_catalogs, symbol_limits_by_broker, lookup_by_broker).
+
+    Catalogs are shared by reference (not deep-copied) — they are ~10MB and
+    deepcopy made every save take seconds. Callers must not mutate the returned
+    catalog dicts in place except to replace whole broker entries.
+    """
+    slim = copy.deepcopy({k: v for k, v in config.items() if k != 'brokers'})
+    limits_out: Dict[str, Any] = {}
+    lookups_out: Dict[str, Any] = {}
+    brokers_out: Dict[str, Any] = {}
+    brokers = config.get('brokers') or {}
+    if isinstance(brokers, dict):
+        for name, cfg in brokers.items():
+            if not isinstance(cfg, dict):
+                brokers_out[name] = cfg
+                continue
+            lite = copy.deepcopy({k: v for k, v in cfg.items() if k not in ('symbolLimits', 'lookupSymbols')})
+            if 'symbolLimits' in cfg:
+                limits_out[name] = cfg['symbolLimits']
+            if 'lookupSymbols' in cfg:
+                lookups_out[name] = cfg['lookupSymbols']
+            brokers_out[name] = lite
+    slim['brokers'] = brokers_out
+    return slim, limits_out, lookups_out
+
+
+def _merge_catalogs(config: Dict[str, Any], limits: Any, lookups: Any) -> Dict[str, Any]:
+    """Attach catalogs onto in-memory config (not written back to routing.json)."""
+    brokers = config.get('brokers')
+    if not isinstance(brokers, dict):
+        return config
+    if isinstance(limits, dict):
+        for name, val in limits.items():
+            if isinstance(brokers.get(name), dict) and val is not None:
+                brokers[name]['symbolLimits'] = val
+    if isinstance(lookups, dict):
+        for name, val in lookups.items():
+            if isinstance(brokers.get(name), dict) and val is not None:
+                brokers[name]['lookupSymbols'] = val
+    return config
+
+
+def _load_catalogs_into(config: Dict[str, Any]) -> Dict[str, Any]:
+    limits = load_json(SYMBOL_LIMITS_PATH, {})
+    lookups = load_json(LOOKUP_SYMBOLS_PATH, {})
+    # Legacy fat routing.json: still has embedded catalogs → split on first load.
+    brokers = config.get('brokers') if isinstance(config.get('brokers'), dict) else {}
+    has_embedded = any(
+        isinstance(cfg, dict) and (cfg.get('symbolLimits') or cfg.get('lookupSymbols'))
+        for cfg in brokers.values()
+    )
+    if has_embedded:
+        slim, lim2, look2 = _split_catalogs(config)
+        # Prefer embedded data over empty sidecar files on first migration.
+        if not limits:
+            limits = lim2
+        if not lookups:
+            lookups = look2
+        config = slim
+        try:
+            save_json(SYMBOL_LIMITS_PATH, limits)
+            save_json(LOOKUP_SYMBOLS_PATH, lookups)
+            # Slim routing only — catalogs already written above.
+            save_json(CONFIG_PATH, _ensure_supported_broker_defaults(config))
+        except Exception:
+            pass
+    return _merge_catalogs(config, limits, lookups)
+
+
+def _clone_config_for_caller(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Deep-copy routes/brokers-lite; share symbolLimits/lookupSymbols by reference.
+
+    Catalogs are ~10MB — deepcopy on every webhook load cost ~1s. Callers that
+    mutate catalogs (lookup sync) go through save_config which splits them out.
+    """
+    out = copy.deepcopy({k: v for k, v in cfg.items() if k != 'brokers'})
+    brokers_out: Dict[str, Any] = {}
+    brokers = cfg.get('brokers')
+    if isinstance(brokers, dict):
+        for name, b in brokers.items():
+            if not isinstance(b, dict):
+                brokers_out[name] = b
+                continue
+            lite = copy.deepcopy({k: v for k, v in b.items() if k not in ('symbolLimits', 'lookupSymbols')})
+            if 'symbolLimits' in b:
+                lite['symbolLimits'] = b['symbolLimits']
+            if 'lookupSymbols' in b:
+                lite['lookupSymbols'] = b['lookupSymbols']
+            brokers_out[name] = lite
+    out['brokers'] = brokers_out
+    return out
+
+
+def load_config():
+    with _CONFIG_LOCK:
+        try:
+            mtime = CONFIG_PATH.stat().st_mtime_ns
+        except OSError:
+            mtime = None
+        cached = _CONFIG_CACHE.get('data')
+        if cached is not None and mtime is not None and _CONFIG_CACHE.get('mtime') == mtime:
+            return _clone_config_for_caller(cached)
+        raw = load_json(CONFIG_PATH, {'version': 1, 'brokers': {}, 'defaultExecution': {}, 'routes': []})
+        config = _ensure_supported_broker_defaults(raw)
+        config = _load_catalogs_into(config)
+        # Migration may rewrite routing.json — re-stat so cache mtime matches disk.
+        try:
+            mtime = CONFIG_PATH.stat().st_mtime_ns
+        except OSError:
+            pass
+        _CONFIG_CACHE['data'] = config  # keep original; clone on each load
+        _CONFIG_CACHE['mtime'] = mtime
+        return _clone_config_for_caller(config)
+
+
+def save_config(config: Dict[str, Any], *, write_catalogs: bool = True):
+    """write_catalogs=False: only slim routing.json (w_tal persist); sidecars untouched.
+
+    When config still carries catalogs (normal load_config path), no sidecar reload.
+    Only reloads sidecars if the incoming config was already slim.
+    """
+    with _CONFIG_LOCK:
+        normalized = _ensure_supported_broker_defaults(config)
+        slim, limits, lookups = _split_catalogs(normalized)
+        save_json(CONFIG_PATH, slim)
+        if write_catalogs:
+            if limits:
+                save_json(SYMBOL_LIMITS_PATH, limits)
+            if lookups:
+                save_json(LOOKUP_SYMBOLS_PATH, lookups)
+        # Incoming config was slim (no catalogs extracted) → hydrate from sidecars.
+        if not limits:
+            limits = load_json(SYMBOL_LIMITS_PATH, {})
+        if not lookups:
+            lookups = load_json(LOOKUP_SYMBOLS_PATH, {})
+        _merge_catalogs(normalized, limits, lookups)
+        try:
+            mtime = CONFIG_PATH.stat().st_mtime_ns
+        except OSError:
+            mtime = None
+        _CONFIG_CACHE['data'] = normalized
+        _CONFIG_CACHE['mtime'] = mtime
+
+
+def invalidate_config_cache() -> None:
+    with _CONFIG_LOCK:
+        _CONFIG_CACHE['data'] = None
+        _CONFIG_CACHE['mtime'] = None
+
+
 def _env_values() -> Dict[str, str]:
     return parse_env_file(ENV_PATH)
 
@@ -300,6 +461,10 @@ def _ordered_env_values() -> Dict[str, str]:
         if key not in ordered:
             ordered[key] = raw[key]
     return ordered
+
+
+def load_observed_signals():
+    return load_json(OBSERVED_SIGNALS_PATH, {'tickers': {}})
 
 
 def _write_text_secret(path_value: str, content: str) -> None:
@@ -354,6 +519,10 @@ def _create_backup(label: str = 'manual') -> str:
         _write_text_secret(str(backup_dir / 'schwab-config.json'), _read_text_secret(env_values.get('SCHWAB_CONFIG_PATH', '')))
     if CONFIG_PATH.exists():
         (backup_dir / 'routing.json').write_text(CONFIG_PATH.read_text())
+    if SYMBOL_LIMITS_PATH.exists():
+        (backup_dir / 'symbol_limits.json').write_text(SYMBOL_LIMITS_PATH.read_text())
+    if LOOKUP_SYMBOLS_PATH.exists():
+        (backup_dir / 'lookup_symbols.json').write_text(LOOKUP_SYMBOLS_PATH.read_text())
     if OBSERVED_SIGNALS_PATH.exists():
         (backup_dir / 'observed_signals.json').write_text(OBSERVED_SIGNALS_PATH.read_text())
     if INSTRUMENTS_PATH.exists():
@@ -384,6 +553,10 @@ def _restore_backup(name: str) -> None:
     restore_env = parse_env_file(ENV_PATH)
     if (target / 'routing.json').exists():
         CONFIG_PATH.write_text((target / 'routing.json').read_text())
+    if (target / 'symbol_limits.json').exists():
+        SYMBOL_LIMITS_PATH.write_text((target / 'symbol_limits.json').read_text())
+    if (target / 'lookup_symbols.json').exists():
+        LOOKUP_SYMBOLS_PATH.write_text((target / 'lookup_symbols.json').read_text())
     if (target / 'observed_signals.json').exists():
         OBSERVED_SIGNALS_PATH.write_text((target / 'observed_signals.json').read_text())
     if (target / 'instruments.json').exists():
@@ -451,7 +624,8 @@ def _broker_venue_key(broker_name: str) -> str:
 
 
 def _ensure_supported_broker_defaults(config: Dict[str, Any]) -> Dict[str, Any]:
-    config = copy.deepcopy(config or {})
+    # Share catalogs (10MB) — deepcopy here made every save take ~1s.
+    config = _clone_config_for_caller(config or {})
     brokers = config.setdefault('brokers', {})
     if 'bingx' not in brokers:
         brokers['bingx'] = {
@@ -645,7 +819,8 @@ def _sync_broker_lookup_lists(config: Dict[str, Any], broker: str) -> Dict[str, 
         limits_entry = _lookup_symbol_limits(broker_cfg, symbol)
         if limits_entry:
             active_with_limits.append(symbol)
-    save_config(config)
+    # Lookup sync updates symbolLimits + lookupSymbols — must write sidecars.
+    save_config(config, write_catalogs=True)
     result_payload = {
         'ok': True,
         'details': f"lookup synced: symbols={len(symbols)} venues={len(venues)} totalSymbols={len(broker_cfg.get('lookupSymbols', []))} active={len(active_symbols)} activeWithLimits={len(active_with_limits)} updatedRoutes={updated_routes}",
@@ -2118,19 +2293,6 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
 """
 
 
-def load_config():
-    raw = load_json(CONFIG_PATH, {'version': 1, 'brokers': {}, 'defaultExecution': {}, 'routes': []})
-    return _ensure_supported_broker_defaults(raw)
-
-
-def save_config(config: Dict[str, Any]):
-    save_json(CONFIG_PATH, _ensure_supported_broker_defaults(config))
-
-
-def load_observed_signals():
-    return load_json(OBSERVED_SIGNALS_PATH, {'tickers': {}})
-
-
 def load_instruments():
     return load_json(INSTRUMENTS_PATH, {'version': 1, 'instruments': []})
 
@@ -2323,7 +2485,8 @@ def _persist_cell_w_tal(config: Dict[str, Any], route: Dict[str, Any], payload: 
                 changed = True
     if changed:
         try:
-            save_config(config)
+            # Only destinations change — skip rewriting 10MB catalog sidecars.
+            save_config(config, write_catalogs=False)
         except Exception:
             pass
 
@@ -4310,7 +4473,8 @@ def save_mappings(config: Dict[str, Any], selections: Dict[str, Dict[str, Dict[s
             ui_routes.append(route)
 
     config['routes'] = preserved_routes + ui_routes
-    save_config(config)
+    # Routes only — catalogs unchanged (avoid rewriting 10MB sidecars).
+    save_config(config, write_catalogs=False)
     return config
 
 
@@ -4334,7 +4498,8 @@ def save_single_ticker_mapping(config: Dict[str, Any], ticker: str, broker_optio
         routes.append(new_route)
 
     config['routes'] = routes
-    save_config(config)
+    # Routes only — catalogs unchanged.
+    save_config(config, write_catalogs=False)
     previous_for_journal = previous_route
     if not previous_for_journal and replaced and new_route:
         previous_for_journal = {'id': route_id, 'destinations': []}
@@ -6250,7 +6415,8 @@ class Handler(BaseHTTPRequestHandler):
             if broker not in ('bybit', 'bingx'):
                 return self._json(400, {'error': 'test_mode_not_supported'})
             broker_cfg.setdefault('defaultDestination', {})['testnet'] = enabled
-            save_config(config)
+            # defaultDestination only — catalogs unchanged.
+            save_config(config, write_catalogs=False)
             return self._json(200, {'status': 'ok', 'broker': broker, 'testMode': enabled})
 
         if self.path == '/admin/book-view':
@@ -6592,10 +6758,25 @@ class Handler(BaseHTTPRequestHandler):
             # journal/admin still record route_not_found — accept with 202.
             return self._json(202, {'error': 'route_not_found', 'message': 'Ticker observed and added to admin UI'})
 
-        # Informational: persist last webhook tal/w_tal multipliers onto the cell.
-        _persist_cell_w_tal(config, route, payload)
+        # Informational cell multipliers: materialize first (journal gets payload values),
+        # enqueue + answer TV immediately, persist routing.json in background.
         materialized = materialize_route(payload, route, config)
         decision = _enqueue_webhook_job(payload, materialized, config.get('defaultExecution', {}))
+
+        def _persist_w_tal_bg(cfg: Dict[str, Any], rt: Dict[str, Any], pl: Dict[str, Any]) -> None:
+            try:
+                _persist_cell_w_tal(cfg, rt, pl)
+            except Exception:
+                pass
+
+        # Deep-copy routes only — bg thread must not race on destinations.
+        # Catalogs are shared refs (read-mostly); save_config re-splits them.
+        threading.Thread(
+            target=_persist_w_tal_bg,
+            args=(_clone_config_for_caller(config), copy.deepcopy(route), payload),
+            daemon=True,
+            name='persist-wtal',
+        ).start()
         return self._json(202, decision)
 
 

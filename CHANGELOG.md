@@ -1,3 +1,6 @@
+## 2026.11.21-016
+- **Webhook timeout fix (C):** split catalogs out of routing.json → `config/symbol_limits.json` + `config/lookup_symbols.json` (routing 13MB→14KB). mtime config cache; persist w_tal in background after 202; save catalogs only on lookup sync (`write_catalogs=True`). Webhook answer ~2ms, persist ~9ms (was load 3.2s + save 3.8s > TV timeout). Backup/restore includes sidecars.
+
 ## 2026.11.21-015
 - **Flip keep/close C:** (A) cell `limit` no longer cancels close — if opposite exists, close/keep still runs; only open/add is skipped (`openSkippedByLimit`). (B) keep vs close uses **decisionPnl = upnl − exit fee** (entry fees sunk, journal-only in `netPnl`). Profitable upnl no longer kept just because historical entry fees exceed it.
 

@@ -137,6 +137,9 @@ def env_path(name: str, default: str, root: Path = None) -> Path:
 
 ROOT = env_path('WEBHOOK_ROUTER_ROOT', str(PROJECT_ROOT), PROJECT_ROOT)
 CONFIG_PATH = env_path('WEBHOOK_ROUTER_CONFIG_PATH', 'config/routing.json', ROOT)
+# Catalogs split out of routing.json (was ~13MB; routes-only stays small).
+SYMBOL_LIMITS_PATH = env_path('WEBHOOK_ROUTER_SYMBOL_LIMITS_PATH', 'config/symbol_limits.json', ROOT)
+LOOKUP_SYMBOLS_PATH = env_path('WEBHOOK_ROUTER_LOOKUP_SYMBOLS_PATH', 'config/lookup_symbols.json', ROOT)
 LOG_PATH = env_path('WEBHOOK_ROUTER_LOG_PATH', 'logs/webhooks.jsonl', ROOT)
 JOURNAL_LOG_PATH = env_path('WEBHOOK_ROUTER_JOURNAL_LOG_PATH', 'logs/journal', ROOT)
 ANALYTICS_DB_PATH = env_path('WEBHOOK_ROUTER_ANALYTICS_DB_PATH', 'data/analytics/trading_analytics.sqlite3', ROOT)
