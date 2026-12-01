@@ -223,6 +223,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_broker_order_id ON orders(broker_order_id)
 CREATE INDEX IF NOT EXISTS idx_fills_execution_id ON fills(execution_id);
 CREATE INDEX IF NOT EXISTS idx_fills_order_local_id ON fills(order_local_id);
 CREATE INDEX IF NOT EXISTS idx_fills_symbol_time ON fills(broker, symbol, venue, observed_at);
+CREATE INDEX IF NOT EXISTS idx_fills_logical ON fills(broker, symbol, side, qty);
+CREATE INDEX IF NOT EXISTS idx_fills_broker_order_id ON fills(broker_order_id);
 CREATE INDEX IF NOT EXISTS idx_open_lots_lookup ON open_lots(broker, symbol, venue, opened_at);
 CREATE INDEX IF NOT EXISTS idx_round_trips_symbol_time ON round_trips(broker, symbol, venue, closed_at);
 CREATE INDEX IF NOT EXISTS idx_round_trip_fills_round_trip_id ON round_trip_fills(round_trip_id);
@@ -1407,6 +1409,41 @@ def _fill_epoch(observed_at: Any) -> int | None:
         return None
 
 
+def _chosen_fill_epoch(row: sqlite3.Row, prefer_signal_time: bool) -> int | None:
+    if prefer_signal_time:
+        sid = str(row['signal_id'] or '') if 'signal_id' in row.keys() else ''
+        # WHR-originated fill: bar belongs to when the signal was received.
+        if sid and not sid.startswith('exchange-sync:'):
+            epoch = _fill_epoch(row['signal_received_at']) if 'signal_received_at' in row.keys() else None
+            if epoch is not None:
+                return epoch
+    return _fill_epoch(row['observed_at'])
+
+
+def _fill_time_epochs(conn: sqlite3.Connection, broker: str, symbol: str, prefer_signal_time: bool) -> List[int]:
+    """Chosen fill epochs for a symbol.
+
+    Fetches only the 3 needed columns and parses in Python: ORDER BY
+    datetime(observed_at) with early stop measured 4x SLOWER at ~1k fills
+    (per-row datetime() + sort) than the plain scan (~1.4ms).
+    """
+    rows = conn.execute(
+        '''
+        SELECT f.observed_at, f.signal_id, s.received_at AS signal_received_at
+        FROM fills f
+        LEFT JOIN signals s ON s.signal_id = f.signal_id
+        WHERE f.broker=? AND f.symbol=?
+        ''',
+        (broker, symbol),
+    ).fetchall()
+    epochs: List[int] = []
+    for row in rows:
+        chosen = _chosen_fill_epoch(row, prefer_signal_time)
+        if chosen is not None:
+            epochs.append(chosen)
+    return epochs
+
+
 def hours_since_last_fill(broker: str, symbol: str) -> float | None:
     """Completed clock-hours between the last fill's hour bucket and now.
 
@@ -1423,13 +1460,9 @@ def hours_since_last_fill(broker: str, symbol: str) -> float | None:
         return None
     conn = _connect()
     try:
-        rows = conn.execute(
-            'SELECT observed_at FROM fills WHERE broker=? AND symbol=?',
-            (broker, symbol),
-        ).fetchall()
+        epochs = _fill_time_epochs(conn, broker, symbol, prefer_signal_time=False)
     finally:
         conn.close()
-    epochs = [epoch for row in rows if (epoch := _fill_epoch(row['observed_at'])) is not None]
     if not epochs:
         return None
     now = datetime.now(tz=LOCAL_TZ).timestamp()
@@ -1465,29 +1498,9 @@ def bars_since_last_fill(
         return None
     conn = _connect()
     try:
-        rows = conn.execute(
-            '''
-            SELECT f.observed_at, f.signal_id, s.received_at AS signal_received_at
-            FROM fills f
-            LEFT JOIN signals s ON s.signal_id = f.signal_id
-            WHERE f.broker=? AND f.symbol=?
-            ''',
-            (broker, symbol),
-        ).fetchall()
+        epochs = _fill_time_epochs(conn, broker, symbol, prefer_signal_time=True)
     finally:
         conn.close()
-    epochs: List[int] = []
-    for row in rows:
-        sid = str(row['signal_id'] or '') if 'signal_id' in row.keys() else ''
-        # WHR-originated fill: bar belongs to when the signal was received.
-        if sid and not sid.startswith('exchange-sync:'):
-            epoch = _fill_epoch(row['signal_received_at']) if 'signal_received_at' in row.keys() else None
-            if epoch is not None:
-                epochs.append(epoch)
-                continue
-        epoch = _fill_epoch(row['observed_at'])
-        if epoch is not None:
-            epochs.append(epoch)
     if not epochs:
         return None
     if signal_time is not None:
@@ -1554,8 +1567,8 @@ def _logical_fill_exists(conn: sqlite3.Connection, fill: Dict[str, Any]) -> bool
     for row in conn.execute(
         '''SELECT fill_id, observed_at FROM fills
            WHERE broker=? AND symbol=? AND side=?
-             AND abs(qty - ?) < 1e-6 AND abs(price - ?) < 1e-9''',
-        (broker, symbol, side, qty, price),
+             AND qty > ? AND qty < ? AND price > ? AND price < ?''',
+        (broker, symbol, side, qty - 1e-6, qty + 1e-6, price - 1e-9, price + 1e-9),
     ):
         if str(row['fill_id']) == fill_id:
             continue
@@ -1584,7 +1597,8 @@ def _find_twin_fill_id(conn: sqlite3.Connection, fill: Dict[str, Any], exclude: 
     exclude_clause = ''
     params: List[Any] = [
         str(fill.get('broker') or ''), str(fill.get('symbol') or ''),
-        str(fill.get('side') or ''), order_id, qty, price,
+        str(fill.get('side') or ''), order_id,
+        qty - 1e-6, qty + 1e-6, price - 1e-9, price + 1e-9,
     ]
     if exclude:
         exclude_clause = f" AND fill_id NOT IN ({','.join('?' * len(exclude))})"
@@ -1592,7 +1606,7 @@ def _find_twin_fill_id(conn: sqlite3.Connection, fill: Dict[str, Any], exclude: 
     row = conn.execute(
         f'''SELECT fill_id FROM fills
            WHERE broker=? AND symbol=? AND side=? AND broker_order_id=?
-             AND abs(qty - ?) < 1e-6 AND abs(price - ?) < 1e-9{exclude_clause}
+             AND qty > ? AND qty < ? AND price > ? AND price < ?{exclude_clause}
            ORDER BY fill_seq, fill_id LIMIT 1''',
         params,
     ).fetchone()

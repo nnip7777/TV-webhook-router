@@ -1,15 +1,15 @@
 {
-  "version": "2026.11.21-018",
-  "builtAt": "2026-12-01T16:49:45.539827+00:00",
+  "version": "2026.11.21-019",
+  "builtAt": "2026-12-01T17:00:02.735114+00:00",
   "fileCount": 17,
   "files": {
     "VERSION": {
-      "sha256": "0677246f430bbbb24738260dd2e1d7712ea6c4d234fcf4180cedcb48e07fca87",
+      "sha256": "4a329f8952ddcb04655ff54ca57b9ce461909c796f1cb0e0d7c4fe13928de22b",
       "bytes": 15
     },
     "CHANGELOG.md": {
-      "sha256": "7fe1e143ac4e3eaa171ec9ab206ff9a8cb291b31720affc9dde58db53b7e6276",
-      "bytes": 57850
+      "sha256": "a6d5b62c3c9c05335fac860a421c0f1be1c77323fb72fd70e88ac89b7e24e9fa",
+      "bytes": 58732
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
@@ -28,16 +28,16 @@
       "bytes": 312
     },
     "app/server.py": {
-      "sha256": "0d773d0b86351c5490fd9162a6af16fa3e40bdd86f50e03d62fe01d6eaa0710b",
-      "bytes": 340726
+      "sha256": "cbc38e422aabc95c7cc4823953a026f0e7ee6db00b8ae7d18c14aa9aacf85a3d",
+      "bytes": 341329
     },
     "app/settings.py": {
-      "sha256": "43d8d7fe42e729a1cafcf079fe8de5f32515e5591a0de7a03bd360dd64366797",
-      "bytes": 7207
+      "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
+      "bytes": 7727
     },
     "app/analytics.py": {
-      "sha256": "33fc55e412fea02b9c21f9f766d12769d8ec99c2955d709430398ceac3eb8632",
-      "bytes": 126991
+      "sha256": "5fc1c4794cf17beae046376082d65844ba49ac6a388ef91de4bb2e4e53b27922",
+      "bytes": 127650
     },
     "app/execution.py": {
       "sha256": "9a04b2a3764158664d8cd9cbdbeca3bfcfc27e94f751e395ad0399f09a5b24e8",
@@ -48,8 +48,8 @@
       "bytes": 17911
     },
     "app/bingx_adapter.py": {
-      "sha256": "f7d93cf0924c7e01d9eb137b2b06a4a87e49ca4a40dd813e8be6028d7fc1b1e1",
-      "bytes": 27832
+      "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
+      "bytes": 28427
     },
     "app/finam_adapter.py": {
       "sha256": "dba8018707f2a094abee3504d20d730938eefc0d31a47928141cffa6056daf24",

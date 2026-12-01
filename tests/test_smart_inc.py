@@ -1081,5 +1081,98 @@ class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
         self.assertEqual(result['results']['reason'], 'smart_inc_same_bar')
 
 
+class LogicalFillExistsTest(unittest.TestCase):
+    """Sargable range predicates keep the ±1s twin semantics (Fix 21)."""
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix='.sqlite3')
+        os.close(fd)
+        self._orig_path = analytics.ANALYTICS_DB_PATH
+        analytics.ANALYTICS_DB_PATH = Path(self.db_path)
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(analytics.SCHEMA_SQL)
+        conn.execute(
+            "INSERT INTO signals(signal_id, received_at, origin) VALUES ('sig1', '2026-12-01T10:00:00+00:00', 'webhook')"
+        )
+        conn.execute(
+            "INSERT INTO executions(execution_id, signal_id, destination_index, received_at, broker, symbol, venue, side, status, dry_run) "
+            "VALUES ('exec1', 'sig1', 0, '2026-12-01T10:00:00+00:00', 'bingx', 'TEST-USDT', 'swap', 'sell', 'placed', 0)"
+        )
+        conn.execute(
+            "INSERT INTO fills(fill_id, signal_id, execution_id, phase, observed_at, broker, symbol, venue, side, qty, price) "
+            "VALUES ('f1', 'sig1', 'exec1', 'primary', '2026-12-01T10:00:05+00:00', 'bingx', 'TEST-USDT', 'swap', 'sell', 1, 100)"
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        analytics.ANALYTICS_DB_PATH = self._orig_path
+        os.unlink(self.db_path)
+
+    def _fill(self, **over):
+        base = {
+            'fill_id': 'f2', 'broker': 'bingx', 'symbol': 'TEST-USDT', 'side': 'sell',
+            'qty': 1, 'price': 100, 'observed_at': '2026-12-01T10:00:05.5+00:00',
+        }
+        base.update(over)
+        return base
+
+    def _conn(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def test_twin_within_one_second(self):
+        conn = self._conn()
+        try:
+            self.assertTrue(analytics._logical_fill_exists(conn, self._fill()))
+        finally:
+            conn.close()
+
+    def test_no_twin_beyond_one_second(self):
+        conn = self._conn()
+        try:
+            self.assertFalse(analytics._logical_fill_exists(conn, self._fill(observed_at='2026-12-01T10:00:10+00:00')))
+        finally:
+            conn.close()
+
+    def test_no_twin_on_price_or_qty_diff(self):
+        conn = self._conn()
+        try:
+            self.assertFalse(analytics._logical_fill_exists(conn, self._fill(price=101)))
+            self.assertFalse(analytics._logical_fill_exists(conn, self._fill(qty=2)))
+        finally:
+            conn.close()
+
+
+class WebhookLogRotationTest(unittest.TestCase):
+    """webhooks.jsonl rotates at LOG_ROTATE_MAX_BYTES, keeps LOG_ROTATE_KEEP files."""
+
+    def setUp(self):
+        import server
+        self._server = server
+        self._tmpdir = tempfile.mkdtemp()
+        self._orig_path = server.LOG_PATH
+        self._orig_max = server.LOG_ROTATE_MAX_BYTES
+        server.LOG_PATH = Path(self._tmpdir) / 'webhooks.jsonl'
+        server.LOG_ROTATE_MAX_BYTES = 64
+
+    def tearDown(self):
+        self._server.LOG_PATH = self._orig_path
+        self._server.LOG_ROTATE_MAX_BYTES = self._orig_max
+        import shutil
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+
+    def test_rotates_and_keeps_bounded(self):
+        srv = self._server
+        for i in range(10):
+            srv._append_webhook_log({'n': i, 'pad': 'x' * 40})
+        files = sorted(p.name for p in Path(self._tmpdir).glob('webhooks*'))
+        # active + rotated set is bounded by LOG_ROTATE_KEEP + 1
+        self.assertLessEqual(len(files), srv.LOG_ROTATE_KEEP + 1, files)
+        self.assertIn('webhooks.jsonl', files)
+        self.assertTrue(any(name.startswith('webhooks.1') for name in files), files)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

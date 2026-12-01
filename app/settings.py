@@ -48,8 +48,23 @@ def save_env_file(values: Dict[str, str], path: Path = ENV_PATH) -> None:
 load_env_file(override=True)
 
 
+_ENV_RELOAD_CACHE: Dict[str, str] = {}
+_ENV_RELOAD_MTIME: int | None = None
+
+
 def reload_env() -> Dict[str, str]:
-    return load_env_file(override=True)
+    """Reload .env only when the file actually changed (called per request)."""
+    global _ENV_RELOAD_MTIME
+    try:
+        mtime = ENV_PATH.stat().st_mtime_ns if ENV_PATH.exists() else -1
+    except Exception:
+        mtime = -1
+    if _ENV_RELOAD_MTIME is not None and mtime == _ENV_RELOAD_MTIME:
+        return _ENV_RELOAD_CACHE
+    _ENV_RELOAD_MTIME = mtime
+    _ENV_RELOAD_CACHE.clear()
+    _ENV_RELOAD_CACHE.update(load_env_file(override=True))
+    return _ENV_RELOAD_CACHE
 
 
 def env_str(name: str, default: Optional[str] = None) -> Optional[str]:

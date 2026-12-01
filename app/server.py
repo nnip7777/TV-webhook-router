@@ -1529,11 +1529,25 @@ def _compress_old_journals() -> None:
 def append_journal(entry: Dict[str, Any]) -> None:
     journal_dir = _journal_dir()
     journal_dir.mkdir(parents=True, exist_ok=True)
-    _compress_old_journals()
+    _maybe_compress_old_journals()
     path = _journal_week_file()
     sanitized = _sanitize_journal_value(entry)
     with path.open('a') as f:
         f.write(json.dumps(sanitized, ensure_ascii=False, default=str) + '\n')
+
+
+_JOURNAL_COMPRESSED_AT = 0.0
+_JOURNAL_COMPRESS_INTERVAL = 3600.0
+
+
+def _maybe_compress_old_journals() -> None:
+    """Rotate/prune at most once an hour — glob+gzip on every append was sync cost."""
+    global _JOURNAL_COMPRESSED_AT
+    now = time.time()
+    if now - _JOURNAL_COMPRESSED_AT < _JOURNAL_COMPRESS_INTERVAL:
+        return
+    _JOURNAL_COMPRESSED_AT = now
+    _compress_old_journals()
 
 
 LOG_ROTATE_MAX_BYTES = 10 * 1024 * 1024
@@ -2419,7 +2433,9 @@ def load_instruments():
 
 
 def save_observed_signals(data: Dict[str, Any]):
-    save_json(OBSERVED_SIGNALS_PATH, data)
+    # Compact dump: pretty indent=2 rewrite on every signal was 2-20ms of the
+    # webhook hot path; the file is machine-read (admin UI / load_json).
+    OBSERVED_SIGNALS_PATH.write_text(json.dumps(data, ensure_ascii=False, default=str))
 
 
 def _upsert_observed_signal(observed: Dict[str, Any], payload: Dict[str, Any], increment_count: bool = True) -> bool:

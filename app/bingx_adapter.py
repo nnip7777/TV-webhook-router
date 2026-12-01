@@ -53,6 +53,10 @@ class InterfaceBoundHTTPAdapter(HTTPAdapter):
         self.poolmanager = PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
 
 
+_CONTRACT_CACHE: Dict[tuple, tuple] = {}
+_CONTRACT_CACHE_TTL = 3600.0
+
+
 class BingXBroker:
     """Минимальный клиент BingX Perpetual Swap API для webhook-router."""
 
@@ -439,6 +443,18 @@ class BingXBroker:
         return candidates
 
     def get_contract(self, symbol: str) -> Dict[str, Any]:
+        """Contract metadata with per-process TTL cache (was 2-4 RTT per order)."""
+        cache_key = (bool(self.testnet), str(symbol or '').strip())
+        now = time.time()
+        hit = _CONTRACT_CACHE.get(cache_key)
+        if hit and hit[0] > now:
+            return hit[1]
+        contract = self._fetch_contract(cache_key[1])
+        if contract:
+            _CONTRACT_CACHE[cache_key] = (now + _CONTRACT_CACHE_TTL, contract)
+        return contract
+
+    def _fetch_contract(self, symbol: str) -> Dict[str, Any]:
         raw_symbol = str(symbol or '').strip()
         normalized = self._normalize_symbol(raw_symbol)
         aliases = self._symbol_alias_candidates(raw_symbol)
