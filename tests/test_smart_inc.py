@@ -6,6 +6,7 @@ Run with the service interpreter:
 """
 from __future__ import annotations
 
+import copy
 import os
 import sqlite3
 import sys
@@ -1172,6 +1173,48 @@ class WebhookLogRotationTest(unittest.TestCase):
         self.assertLessEqual(len(files), srv.LOG_ROTATE_KEEP + 1, files)
         self.assertIn('webhooks.jsonl', files)
         self.assertTrue(any(name.startswith('webhooks.1') for name in files), files)
+
+
+class PersistCellWTalTest(unittest.TestCase):
+    """C-impl regression: persist must write into the config clone it saves."""
+
+    def setUp(self):
+        import server
+        self._server = server
+        self._orig_save = server.save_config
+        self.saved = []
+        server.save_config = lambda cfg, **kw: self.saved.append(cfg)
+
+    def tearDown(self):
+        self._server.save_config = self._orig_save
+
+    def _config(self):
+        return {'routes': [{
+            'id': 'ui-test', 'enabled': True,
+            'destinations': [{'broker': 'bingx', 'symbol': 'TEST-USDT'}],
+        }]}
+
+    def test_writes_into_config_route_not_detached_copy(self):
+        cfg = self._config()
+        detached = copy.deepcopy(cfg['routes'][0])  # как deepcopy(route) на вызове
+        self._server._persist_cell_w_tal(cfg, detached, {'tal': 2, 'w_tal': 3})
+        dest = cfg['routes'][0]['destinations'][0]
+        self.assertEqual(dest.get('tal'), 2.0)
+        self.assertEqual(dest.get('w_tal'), 3.0)
+        self.assertEqual(dest.get('Wind_tal'), 3.0)
+        self.assertEqual(len(self.saved), 1)
+        self.assertIs(self.saved[0], cfg)
+
+    def test_no_values_no_save(self):
+        cfg = self._config()
+        self._server._persist_cell_w_tal(cfg, cfg['routes'][0], {})
+        self.assertEqual(self.saved, [])
+
+    def test_unknown_route_id_noop(self):
+        cfg = self._config()
+        self._server._persist_cell_w_tal(cfg, {'id': 'nope'}, {'tal': 2, 'w_tal': 3})
+        self.assertEqual(self.saved, [])
+        self.assertIsNone(cfg['routes'][0]['destinations'][0].get('tal'))
 
 
 if __name__ == '__main__':

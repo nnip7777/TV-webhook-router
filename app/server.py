@@ -2598,8 +2598,19 @@ def _persist_cell_w_tal(config: Dict[str, Any], route: Dict[str, Any], payload: 
         w_val = None
     if tal_val is None and w_val is None:
         return
+    # Mutate the route INSIDE the config we are about to save (by id). The
+    # caller passes a detached route copy + a config clone — writing into that
+    # copy was a no-op (C-impl regression: cell never received tal/w_tal).
+    route_id = str((route or {}).get('id') or '')
+    target_route = None
+    for cfg_route in (config.get('routes') or []):
+        if route_id and str(cfg_route.get('id') or '') == route_id:
+            target_route = cfg_route
+            break
+    if target_route is None:
+        return
     changed = False
-    for dest in (route.get('destinations') or []):
+    for dest in (target_route.get('destinations') or []):
         if str(dest.get('broker') or '').lower() not in ('bingx', 'bybit'):
             continue
         if tal_val is not None:
@@ -6882,9 +6893,9 @@ class Handler(BaseHTTPRequestHandler):
         materialized = materialize_route(payload, route, config)
         decision = _enqueue_webhook_job(payload, materialized, config.get('defaultExecution', {}))
 
-        # Deep-copy routes only — bg worker must not race on destinations.
-        # Catalogs are shared refs (read-mostly); save_config re-splits them.
-        _spawn_persist_w_tal(_clone_config_for_caller(config), copy.deepcopy(route), payload)
+        # bg worker gets its own config clone (routes deep-copied; catalogs shared);
+        # _persist_cell_w_tal finds the route by id inside that clone and saves it.
+        _spawn_persist_w_tal(_clone_config_for_caller(config), route, payload)
         return self._json(202, decision)
 
 

@@ -1,15 +1,15 @@
 {
-  "version": "2026.11.21-019",
-  "builtAt": "2026-12-01T17:00:02.735114+00:00",
+  "version": "2026.11.21-020",
+  "builtAt": "2026-12-08T08:02:48.706147+00:00",
   "fileCount": 17,
   "files": {
     "VERSION": {
-      "sha256": "4a329f8952ddcb04655ff54ca57b9ce461909c796f1cb0e0d7c4fe13928de22b",
+      "sha256": "e6021d6a4bc1f4804ebd5b39eb0c42a10fa6ebd920de5432ffd0cbaa3a1fad7e",
       "bytes": 15
     },
     "CHANGELOG.md": {
-      "sha256": "a6d5b62c3c9c05335fac860a421c0f1be1c77323fb72fd70e88ac89b7e24e9fa",
-      "bytes": 58732
+      "sha256": "c81879f71a0f629f30130d45eb9b400ae8e15f0c6ec41522baf9fe13e516f860",
+      "bytes": 59333
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
@@ -28,8 +28,8 @@
       "bytes": 312
     },
     "app/server.py": {
-      "sha256": "cbc38e422aabc95c7cc4823953a026f0e7ee6db00b8ae7d18c14aa9aacf85a3d",
-      "bytes": 341329
+      "sha256": "0cb86d684d6b19d4bcbaf629ff5afe744b8acd2d39db65816657c88d69e966ad",
+      "bytes": 341858
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
