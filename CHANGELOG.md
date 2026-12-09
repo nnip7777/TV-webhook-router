@@ -1,3 +1,6 @@
+## 2026.11.21-021
+- **Fix limit gate units (false `limit_reached`) + yellow skip in journal:** the limit compared hours-scaled qty as **contracts** (`qty × price`) while the wire order is **`openQtyKind=usdt`** (`quoteOrderQty`) — SP500 cell (`qtyKind:contracts`, qty=10, limit=2000) sized 100 → gate saw 100×7250=725k ≫ 2000 → skip, but the real order would have been **100 USDT**. Now the gate + journal `sizingBasis` use the **wire unit**: BingX `open_qty_kind` (always usdt), Bybit avg_tol → contracts (mirrors `order_qty_kind`). Journal: **skipped rows get a soft yellow background** (`.journal-row-skipped`). 155 tests OK.
+
 ## 2026.11.21-020
 - **Fix tal/w_tal cell persist (C-impl regression):** background persist wrote `tal`/`w_tal` into a **detached** `deepcopy(route)` and then saved a **different** config clone — the update never landed in routing.json (cells showed empty since 2026-12-01; gas values were stale). Now `_persist_cell_w_tal` finds the route **by id inside the config clone it saves**. Note: execution always used the **hook** values (`tal_eff = hook.tal × tStep`) — only the informational cell display was broken; hooks without `tal`/`w_tal` are still rejected `400 missing_fields`. 152 tests OK.
 

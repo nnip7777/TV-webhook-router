@@ -1115,7 +1115,9 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         break
         except Exception:
             _probe_failed = True
-        _cap_kind = qty_kind
+        # Limit must measure the WIRE unit: avg_tol need is contracts even when
+        # cell qtyKind is usdt (mirror order_qty_kind in _run).
+        _cap_kind = 'contracts' if (smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol') else qty_kind
         _cap = cap_open_add_to_limit(quantity, _cap_kind, _mark, _cur_notional, open_limit)
         open_limit_info = _cap
         if _cap.get('action') == 'skip':
@@ -1165,7 +1167,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
         'symbol': symbol,
         'side': side_raw,
         'qty': quantity,
-        'qtyKind': qty_kind,
+        'qtyKind': 'contracts' if (smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol') else qty_kind,
         'category': category,
         'executionMode': execution_mode,
         'reduceOnly': reduce_only,
@@ -2792,8 +2794,10 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
     # avg_tol add on BingX: keep cell execution mode (maker/limit) and leave price
     # empty so prepare_limit_order uses smart depth placement (get_best_depth_price).
     # Do NOT pin to mark — that bypasses the book and causes cancel/repost churn.
-    # avg_tol / open path orders are placed in USDT when openQtyKind=usdt.
-    request_qty_kind = open_qty_kind if (smart_inc_applied and smart_inc_applied.get('mode') == 'avg_tol') else qty_kind
+    # Open/add wire unit (BingX: quoteOrderQty=usdt per materialize; avg_tol too).
+    # Limit + journal sizingBasis must measure the SAME unit as the wire order —
+    # comparing hours-scaled qty as contracts (× price) false-skipped e.g. SP500.
+    request_qty_kind = open_qty_kind
 
     # Cell `limit` (USDT notional): open/add only — close/reduce never limited.
     # If limit would skip open but opposite exists → still close/keep, skip only open.

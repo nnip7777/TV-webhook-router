@@ -983,6 +983,40 @@ class ExecuteBingXFlipSkipTest(unittest.TestCase):
         self.assertEqual(self._place_calls(), [])
         self.assertTrue(result['request'].get('openSkippedByLimit'))
 
+    def test_hours_limit_measures_wire_usdt_not_contracts(self):
+        # Cell qtyKind=contracts + openQtyKind=usdt (materialize): hours sizing
+        # multiplies cell qty → wire quoteOrderQty=usdt. Limit must compare USDT,
+        # not qty×price as contracts (was false-skipping SP500: 100×7250 ≫ 2000).
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 10.0
+
+        class FlatBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': []}
+
+        execution.BingXBroker = FlatBroker
+        import asyncio
+        dest = self._destination(qtyKind='contracts', openQtyKind='usdt', limit=2000)
+        result = asyncio.run(execution._execute_bingx(self._payload(), dest))
+        self.assertNotIn('skipped', result, result.get('results'))
+        self.assertTrue(self._place_calls(), 'order must be placed (100 usdt < 2000)')
+        self.assertEqual(result['request'].get('qtyKind'), 'usdt')
+
+    def test_hours_limit_over_wire_still_skips(self):
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 10.0
+
+        class FlatBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': []}
+
+        execution.BingXBroker = FlatBroker
+        import asyncio
+        dest = self._destination(qtyKind='contracts', openQtyKind='usdt', limit=50)
+        result = asyncio.run(execution._execute_bingx(self._payload(), dest))
+        self.assertEqual(self._place_calls(), [])
+        self.assertEqual(result.get('skipReason'), 'limit_reached')
+
 
 class FakeBybitBroker:
     """Minimal Bybit fake: records place_order(qty_kind) for avg_tol units."""
@@ -1066,6 +1100,18 @@ class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
         self.assertAlmostEqual(float(FakeBybitBroker.last_qty), 1.5, places=6)
         self.assertEqual(FakeBybitBroker.last_qty_kind, 'contracts')
         self.assertEqual(result['request']['smartInc']['mode'], 'avg_tol')
+
+    def test_avg_tol_limit_measures_contracts_not_cell_kind(self):
+        # avg_tol need is contracts (1.5 @ mark 100 = 150 USDT). With cell
+        # qtyKind=usdt the limit gate must still compare notional in contracts —
+        # 150 > 100 → skip (was: 1.5 treated as USDT → wrongly placed).
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
+        import asyncio
+        dest = self._destination(limit=100)
+        result = asyncio.run(execution._execute_bybit(self._payload(), dest))
+        self.assertTrue(result.get('skipped'), result)
+        self.assertEqual(result.get('skipReason'), 'limit_reached')
+        self.assertIsNone(FakeBybitBroker.last_qty)
 
     def test_same_bar_dry_run_still_skips(self):
         execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 0.0

@@ -2326,6 +2326,8 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
             row_classes.append('journal-row-server-start')
         if item_status_raw in ('error', 'execution_error', 'partial_error', 'invalid_json', 'missing_fields', 'route_not_found'):
             row_classes.append('journal-row-error')
+        if item_status_raw == 'skipped':
+            row_classes.append('journal-row-skipped')
         ts = html.escape(_display_local_time(item.get('time') or item.get('receivedAt') or ''))
         kind_label = html.escape(item_kind_raw)
         ticker_label = html.escape(str(item.get('ticker') or item.get('sourceTicker') or ''))
@@ -2393,6 +2395,7 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
     .journal-row-server-start td:first-child {{ box-shadow: inset 3px 0 0 rgba(216, 180, 254, 0.55); }}
     .journal-row-error td {{ background: rgba(239, 68, 68, 0.08); }}
     .journal-row-server-start.journal-row-error td {{ background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), rgba(239, 68, 68, 0.08)); }}
+    .journal-row-skipped td {{ background: rgba(234, 179, 8, 0.10); }}
   </style>
 </head>
 <body>
