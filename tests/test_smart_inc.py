@@ -1349,5 +1349,74 @@ class BuildFooterTest(unittest.TestCase):
         self.assertNotIn('server.py ', text)
 
 
+class TickerOpsTest(unittest.TestCase):
+    """Admin mini-journal source: last ops per ticker from current-week journal."""
+
+    def setUp(self):
+        import json as _json
+        import server
+        self._server = server
+        self._json = _json
+        self._tmpdir = tempfile.mkdtemp()
+        self._orig_dir = server._journal_dir
+        server._journal_dir = lambda: Path(self._tmpdir)
+        server._TICKER_OPS_CACHE['data'] = None
+        server._TICKER_OPS_CACHE['at'] = 0.0
+        path = Path(self._tmpdir) / f"journal-{server._journal_week_key()}.jsonl"
+        entries = [
+            {'time': '2026-12-09T10:00:00+00:00', 'kind': 'webhook', 'ticker': 'AAA',
+             'side': '2long', 'qty': 35, 'qtyUnit': 'usdt', 'status': 'placed', 'details': ''},
+            {'time': '2026-12-09T10:05:00+00:00', 'kind': 'webhook', 'ticker': 'AAA',
+             'side': '2short', 'qty': 100, 'qtyUnit': 'contracts', 'status': 'skipped', 'details': ''},
+            {'time': '2026-12-09T10:06:00+00:00', 'kind': 'risk-sync', 'ticker': 'AAA',
+             'side': '', 'status': 'ok', 'details': ''},
+            {'time': '2026-12-09T10:06:30+00:00', 'kind': 'webhook', 'ticker': 'AAA',
+             'side': '2short', 'qty': 7, 'qtyUnit': 'usdt', 'status': 'accepted', 'details': ''},
+            {'time': '2026-12-09T10:07:00+00:00', 'kind': 'webhook', 'ticker': 'BBB',
+             'side': 'buy', 'qty': 1, 'qtyUnit': '', 'status': 'execution_error',
+             'details': 'req closeOpposite x'},
+        ]
+        with path.open('w') as fh:
+            for e in entries:
+                fh.write(self._json.dumps(e) + '\n')
+        self._path = path
+
+    def tearDown(self):
+        self._server._journal_dir = self._orig_dir
+        self._server._TICKER_OPS_CACHE['data'] = None
+        self._server._TICKER_OPS_CACHE['at'] = 0.0
+        import shutil
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+
+    def test_statuses_labels_and_order(self):
+        ops = self._server._ticker_ops()
+        aaa = ops['AAA']
+        self.assertEqual(len(aaa), 2, 'risk-sync must be excluded')
+        self.assertEqual(aaa[0]['s'], 'skip')
+        self.assertEqual(aaa[0]['op'], '2s')
+        self.assertEqual(aaa[0]['q'], '100c')
+        self.assertEqual(aaa[1]['s'], 'ok')
+        self.assertEqual(aaa[1]['op'], '2l')
+        self.assertEqual(aaa[1]['q'], '35u')
+        bbb = ops['BBB'][0]
+        self.assertEqual(bbb['s'], 'fail')
+        self.assertEqual(bbb['op'], 'close')
+
+    def test_keeps_last_five_newest_first(self):
+        with self._path.open('a') as fh:
+            for i in range(7):
+                fh.write(self._json.dumps({
+                    'time': f'2026-12-09T11:0{i}:00+00:00', 'kind': 'webhook', 'ticker': 'CCC',
+                    'side': '2long', 'qty': i + 1, 'qtyUnit': 'usdt', 'status': 'placed', 'details': '',
+                }) + '\n')
+        self._server._TICKER_OPS_CACHE['data'] = None
+        self._server._TICKER_OPS_CACHE['at'] = 0.0
+        ops = self._server._ticker_ops()
+        ccc = ops['CCC']
+        self.assertEqual(len(ccc), 5)
+        self.assertEqual(ccc[0]['q'], '7u')
+        self.assertEqual(ccc[-1]['q'], '3u')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

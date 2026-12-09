@@ -1522,6 +1522,103 @@ def _journal_week_file(ts: datetime = None) -> Path:
     return _journal_dir() / f"journal-{_journal_week_key(ts)}.jsonl"
 
 
+# --- admin ticker mini-journal (last ops per ticker, current week) ---
+_TICKER_OPS_CACHE: Dict[str, Any] = {'at': 0.0, 'data': None}
+_TICKER_OPS_TTL = 5.0
+_TICKER_OPS_PER_TICKER = 5
+_TICKER_OP_KINDS = ('webhook', 'quick-order')
+_TICKER_OP_FAIL_STATUSES = {
+    'error', 'execution_error', 'partial_error', 'invalid_json',
+    'missing_fields', 'route_not_found',
+}
+
+
+def _op_status_class(status: Any) -> str:
+    s = str(status or '').strip().lower()
+    if s == 'skipped':
+        return 'skip'
+    if s in _TICKER_OP_FAIL_STATUSES:
+        return 'fail'
+    return 'ok'
+
+
+def _op_label(side: Any, details: Any) -> str:
+    text = str(details or '')
+    if 'closeOpposite' in text or 'close_opposite' in text or 'target_direction_close' in text:
+        return 'close'
+    raw = str(side or '').strip().lower()
+    return {'2long': '2l', '2short': '2s', 'buy': 'b', 'sell': 's'}.get(raw, raw or '-')
+
+
+def _op_qty_label(qty: Any, unit: Any) -> str:
+    q = str(qty or '').strip()
+    if not q:
+        return ''
+    u = str(unit or '').strip().lower()
+    suffix = {'usdt': 'u', 'contracts': 'c'}.get(u, u)
+    return f'{q}{suffix}' if suffix else q
+
+
+def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
+    """Last N journal ops per ticker, newest first: [{t, op, q, s}].
+
+    Current-week journal only; kinds webhook/quick-order (one summary per
+    signal). Cached for a few seconds — admin render + cells API poll share it.
+    """
+    now = time.time()
+    cache = _TICKER_OPS_CACHE
+    if cache.get('data') is not None and now - float(cache.get('at') or 0) < _TICKER_OPS_TTL:
+        return cache['data']
+    ordered: Dict[str, List[Dict[str, str]]] = {}
+    try:
+        path = _journal_week_file()
+        if path.exists():
+            with path.open('r', errors='replace') as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except Exception:
+                        continue
+                    if str(entry.get('kind') or '') not in _TICKER_OP_KINDS:
+                        continue
+                    # Enqueue ack — the worker's final status entry supersedes it.
+                    if str(entry.get('status') or '').strip().lower() == 'accepted':
+                        continue
+                    ticker = str(entry.get('ticker') or '').strip()
+                    if not ticker:
+                        continue
+                    ts = str(entry.get('time') or '')
+                    local_t = ''
+                    try:
+                        if ts.endswith('Z'):
+                            dt = datetime.fromisoformat(ts[:-1] + '+00:00')
+                        else:
+                            dt = datetime.fromisoformat(ts)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        local_t = dt.astimezone().strftime('%H:%M:%S')
+                    except Exception:
+                        local_t = ts[11:19] if len(ts) >= 19 else ts
+                    ordered.setdefault(ticker, []).append({
+                        't': local_t,
+                        'op': _op_label(entry.get('side'), entry.get('details')),
+                        'q': _op_qty_label(entry.get('qty'), entry.get('qtyUnit')),
+                        's': _op_status_class(entry.get('status')),
+                    })
+    except Exception:
+        ordered = {}
+    # Journal is chronological — keep the last N, expose newest first.
+    out: Dict[str, List[Dict[str, str]]] = {}
+    for ticker, items in ordered.items():
+        out[ticker] = list(reversed(items[-_TICKER_OPS_PER_TICKER:]))
+    cache['at'] = now
+    cache['data'] = out
+    return out
+
+
 def _journal_keep_weeks() -> int:
     values = _env_values()
     raw = values.get('WEBHOOK_ROUTER_JOURNAL_KEEP_WEEKS', str(JOURNAL_KEEP_WEEKS))
@@ -4746,6 +4843,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     )
 
     rows = [manual_row]
+    ops_map = _ticker_ops()
     for ticker in tickers:
         obs = observed.get('tickers', {}).get(ticker, {})
         instrument = _find_instrument_for_ticker(ticker, instruments)
@@ -4891,14 +4989,27 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             for s in _dedupe_keep_order(['TV', 'RTT'] + observed_sources)
         )
 
+        ops_for_ticker = ops_map.get(ticker) or []
+        last_s = ops_for_ticker[0].get('s') if ops_for_ticker else ''
+        row_status_cls = ' row-op-skip' if last_s == 'skip' else (' row-op-fail' if last_s == 'fail' else '')
+        mini_lines = []
+        for op in ops_for_ticker[:5]:
+            ml_cls = {'fail': 'ml-fail', 'skip': 'ml-skip'}.get(str(op.get('s') or ''), 'ml-ok')
+            parts = ' '.join(x for x in (op.get('t'), op.get('op'), op.get('q'), op.get('s')) if x)
+            mini_lines.append(f"<div class='mini-log-line {ml_cls}'>{html.escape(parts)}</div>")
+        mini_log_html = "<div class='mini-log'>" + (
+            ''.join(mini_lines) or "<div class='mini-log-line ml-muted'>—</div>"
+        ) + "</div>"
+
         rows.append(
-            '<tr class="mapping-row" data-ticker="' + html.escape(ticker) + '">'
+            '<tr class="mapping-row' + row_status_cls + '" data-ticker="' + html.escape(ticker) + '">'
             f"<td class='save-cell'><button type='submit' class='row-save row-save-inline' data-row-save disabled>Save</button></td>"
             f"<td class='ticker-cell'><input type='hidden' name='ticker' value='{html.escape(ticker)}'>"
             f"<div class='ticker-line'><code>{html.escape(ticker)}</code>"
             f"<input list='{src_datalist_id}' autocomplete='off' class='mini-input route-src-input' type='text' name='src|{html.escape(ticker)}' value='{route_src_html}' placeholder='src' title='Источник: пусто/TV = TV; RTT или TV,RTT = allow-list'>"
             f"<datalist id='{src_datalist_id}'>{src_options}</datalist></div>"
-            f"<div class='muted'>{html.escape(meta_text)}</div><div class='muted'>{html.escape(instrument_group)}</div></td>"
+            f"<div class='muted'>{html.escape(meta_text)}</div><div class='muted'>{html.escape(instrument_group)}</div>"
+            f"{mini_log_html}</td>"
             f"{''.join(broker_cells)}"
             '</tr>'
         )
@@ -4937,6 +5048,14 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     .save-cell {{ width: 72px; }}
     .ticker-cell {{ width: 220px; }}
     .ticker-line {{ display:flex; align-items:center; gap:8px; margin-bottom: 4px; }}
+    .mini-log {{ margin-top: 4px; font-size: 10px; line-height: 1.35; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+    .mini-log-line {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .ml-ok {{ color: #86efac; }}
+    .ml-fail {{ color: #fca5a5; }}
+    .ml-skip {{ color: #fde68a; }}
+    .ml-muted {{ color: #6b7280; }}
+    .mapping-row.row-op-skip td {{ background: rgba(234, 179, 8, 0.10); }}
+    .mapping-row.row-op-fail td {{ background: rgba(239, 68, 68, 0.08); }}
     .route-src-input {{ width:52px; min-width:52px; flex:0 0 auto; padding:3px 4px; font-size:11px; }}
     .broker-head {{ font-size: 12px; }}
     .broker-title {{ display:flex; align-items:center; justify-content:center; gap:6px; }}
@@ -5590,6 +5709,33 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         if (bf && data.build && data.build.text && bf.textContent.trim() !== data.build.text) {{
           bf.textContent = data.build.text;
         }}
+        // Ticker mini-journal + row status tint (skip=yellow, fail=red).
+        const ops = data.ops || {{}};
+        Object.keys(ops).forEach(function(ticker) {{
+          const row = document.querySelector(`.mapping-row[data-ticker="${{ticker}}"]`);
+          if (!row) return;
+          const lines = (ops[ticker] || []).slice(0, 5);
+          const log = row.querySelector('.mini-log');
+          if (log) {{
+            log.textContent = '';
+            if (!lines.length) {{
+              const empty = document.createElement('div');
+              empty.className = 'mini-log-line ml-muted';
+              empty.textContent = '—';
+              log.appendChild(empty);
+            }}
+            lines.forEach(function(op) {{
+              const d = document.createElement('div');
+              d.className = 'mini-log-line ' + (op.s === 'fail' ? 'ml-fail' : (op.s === 'skip' ? 'ml-skip' : 'ml-ok'));
+              d.textContent = [op.t, op.op, op.q, op.s].filter(Boolean).join(' ');
+              log.appendChild(d);
+            }});
+          }}
+          const first = lines[0] || {{}};
+          row.classList.remove('row-op-skip', 'row-op-fail');
+          if (first.s === 'skip') row.classList.add('row-op-skip');
+          else if (first.s === 'fail') row.classList.add('row-op-fail');
+        }});
       }} catch (e) {{
       }}
     }}
@@ -5606,7 +5752,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             <div class='muted'>Компактный режим: строка = тикер, колонка = брокер, внутри on + symbol + qty.</div>
             <div class='muted'>Текущее время: <span id='current-time'>{current_time}</span></div>
             <div class='muted'>Авто-refresh: {'выкл' if ui_autorefresh_sec <= 0 else f'{ui_autorefresh_sec}с (ячейки, без reload)'}</div>
-            <div class='muted'>lim = макс. notional одного open/add, USDT; расчёт больше → skip; close без лимита</div>
+            <div class='muted'>lim = макс. notional одного open/add, USDT; расчёт больше → skip; close без лимита · pos: красный = шорт (значение &lt; 0), не статус операции</div>
             <div class='muted' id='build-footer'>{_build_footer_text()}</div>
             <div id='flash-status' class='flash-status'></div>
           </div>
@@ -6179,8 +6325,11 @@ class Handler(BaseHTTPRequestHandler):
                 if cell_out:
                     out[ticker] = cell_out
             b = _build_summary()
+            visible_tickers = set(mapping.keys())
+            ops_out = {t: v for t, v in _ticker_ops().items() if t in visible_tickers}
             return self._json(200, {
                 'cells': out,
+                'ops': ops_out,
                 'build': {
                     'version': b.get('version', ''),
                     'appHash': b.get('appHash', ''),

@@ -1,3 +1,6 @@
+## 2026.11.21-024
+- **Admin: статус-подложка строки + постоянный мини-журнал под тикером:** (1) строка админки окрашивается по последней операции из журнала — **skip → жёлтая**, **fail → красная** (как journal-row-*; зебра перебивается, ok — без подложки). (2) В ticker-ячейке (в свободной высоте от BingX/ByBit-колонок, размер строки не растёт) — **5 строк** мини-журнала: `HH:MM:SS op qty result`, op = `2l/2s/b/s/close`, result окрашен: ok — зелёный, fail — красный, skip — жёлтый. Источник: текущая неделя журнала (kind webhook/quick-order, без `accepted`-ack), кэш 5с; `/api/admin/cells` → `ops` + авто-refresh патчит строки. Help: pos красный = шорт (значение < 0), не статус. 162 tests OK.
+
 ## 2026.11.21-023
 - **Build footer shows real changes:** footer was `build <ver> / server.py <hash-of-server.py-only>` — releases touching only `execution.py` left the hash stuck, so the version looked «unchanged». Now: **`build <ver> / app <hash-of-all-app-*.py> / <deploy time local>`** — any code change moves the hash. Auto-refresh also patches `#build-footer` in place (long-lived pages show fresh deploys without reload). `/api/admin/cells` carries `build.text`. 160 tests OK.
 
