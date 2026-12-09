@@ -1,3 +1,6 @@
+## 2026.11.21-023
+- **Build footer shows real changes:** footer was `build <ver> / server.py <hash-of-server.py-only>` — releases touching only `execution.py` left the hash stuck, so the version looked «unchanged». Now: **`build <ver> / app <hash-of-all-app-*.py> / <deploy time local>`** — any code change moves the hash. Auto-refresh also patches `#build-footer` in place (long-lived pages show fresh deploys without reload). `/api/admin/cells` carries `build.text`. 160 tests OK.
+
 ## 2026.11.21-022
 - **Existing position + tal/w_tal «не добавлять» → skip add (hours только для новых):** SP500-инцидент (short 0.0548@7256.2, mark 7257.4, tStep 1.5, tal 2, w_tal 3): gap 1.2 < wind 4.5 → `windGate=within_window`, но код падал на hours (bars 11 × qty 10 → 100) и шёл в false-limit. Теперь `within_window` и `avg_in_range` у существующей позиции → **чистый skip add** (`avg_within_window` / `avg_already_in_range`); hours-путь размеряет только **новые** позиции. Close/keep по C-A работают. Плюс: `_run`-skip теперь пробрасывает `skipped`/`skipReason` через обёртку ответа — журнал корректно статусит `skipped` (жёлтый фон) вместо `placed`. 158 tests OK.
 

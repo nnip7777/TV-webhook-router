@@ -1328,5 +1328,26 @@ class PersistCellWTalTest(unittest.TestCase):
         self.assertIsNone(cfg['routes'][0]['destinations'][0].get('tal'))
 
 
+class BuildFooterTest(unittest.TestCase):
+    """Footer must expose a hash that changes with ANY app/*.py change."""
+
+    def test_app_hash_covers_all_app_files(self):
+        import server
+        b = server._build_summary()
+        self.assertTrue(b.get('version'))
+        self.assertEqual(len(b.get('appHash') or ''), 12)
+        # server.py-only hash may stay put; appHash must exist independently.
+        files = (server._load_build_info() or {}).get('files') or {}
+        app_files = [n for n in files if str(n).startswith('app/')]
+        self.assertGreater(len(app_files), 1, 'appHash needs multiple files to be meaningful')
+
+    def test_footer_text_format(self):
+        import server
+        text = server._build_footer_text()
+        self.assertIn('build ', text)
+        self.assertIn(' / app ', text)
+        self.assertNotIn('server.py ', text)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

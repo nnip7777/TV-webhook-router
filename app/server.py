@@ -269,14 +269,40 @@ def _build_summary() -> Dict[str, str]:
     file_count = str(info.get('fileCount') or '')
     files = info.get('files') or {}
     server_hash = ''
+    app_hash = ''
     if isinstance(files, dict):
         server_hash = str(((files.get('app/server.py') or {}).get('sha256')) or '')[:12]
+        # Hash of ALL app/*.py — any code change visibly changes the footer.
+        app_parts = [
+            f'{name}:{(files.get(name) or {}).get("sha256", "")}'
+            for name in sorted(files)
+            if str(name).startswith('app/')
+        ]
+        if app_parts:
+            app_hash = hashlib.sha256('|'.join(app_parts).encode('utf-8')).hexdigest()[:12]
+    built_local = ''
+    if built_at:
+        try:
+            built_local = datetime.fromisoformat(built_at).astimezone().strftime('%d-%m %H:%M')
+        except Exception:
+            built_local = built_at[:16].replace('T', ' ')
     return {
         'version': version,
         'builtAt': built_at,
+        'builtLocal': built_local,
         'serverHash': server_hash,
+        'appHash': app_hash,
         'fileCount': file_count,
     }
+
+
+def _build_footer_text() -> str:
+    b = _build_summary()
+    return (
+        f"build {html.escape(b.get('version', 'unknown'))}"
+        f" / app {html.escape(b.get('appHash', ''))}"
+        f" / {html.escape(b.get('builtLocal', ''))}"
+    )
 
 
 def load_json(path: Path, default):
@@ -1239,7 +1265,7 @@ def _render_login_page(error: str = '') -> str:
     <input class='mini-input' type='text' name='username' placeholder='username' value='admin' autofocus>
     <input class='mini-input' type='password' name='password' placeholder='password'>
     <button type='submit'>Login</button>
-    <div style='font-size:11px;color:#6b7280;margin-top:10px;'>build {html.escape(_build_summary().get('version','unknown'))} / server.py {html.escape(_build_summary().get('serverHash',''))}</div>
+    <div style='font-size:11px;color:#6b7280;margin-top:10px;'>{_build_footer_text()}</div>
     {error_html}
   </form>
 </body>
@@ -1375,7 +1401,7 @@ def _render_settings_page(saved: bool = False, error: str = '', message: str = '
         <h2 style='margin:0'>Settings</h2>
         <div class='help'>Все ключи, пути и секреты редактируются здесь и сохраняются в файлы.</div>
         <div class='help' style='margin-top:6px;'>Webhook URL для TradingView: <code>{html.escape((env_values.get('WEBHOOK_ROUTER_PUBLIC_BASE_URL') or f'http://{env_values.get("WEBHOOK_ROUTER_HOST","127.0.0.1")}:{env_values.get("WEBHOOK_ROUTER_PORT","8787")}').rstrip('/') + '/webhook')}</code></div>
-        <div class='help'>build {html.escape(_build_summary().get('version','unknown'))} / server.py {html.escape(_build_summary().get('serverHash',''))}</div>
+        <div class='help'>{_build_footer_text()}</div>
       </div>
       <div class='navlinks'><a href='/'>admin</a><a href='/effectiveness'>effectiveness</a><a href='/journal'>journal</a>{RT_TRADE_NAV_HTML}<a href='/logout'>logout</a></div>
     </div>
@@ -5559,6 +5585,11 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         document.querySelectorAll('.mapping-row').forEach(function(row) {{
           refreshRowDirtyState(row);
         }});
+        // Build footer: patch in place so a long-lived page shows fresh deploys.
+        const bf = document.getElementById('build-footer');
+        if (bf && data.build && data.build.text && bf.textContent.trim() !== data.build.text) {{
+          bf.textContent = data.build.text;
+        }}
       }} catch (e) {{
       }}
     }}
@@ -5576,7 +5607,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             <div class='muted'>Текущее время: <span id='current-time'>{current_time}</span></div>
             <div class='muted'>Авто-refresh: {'выкл' if ui_autorefresh_sec <= 0 else f'{ui_autorefresh_sec}с (ячейки, без reload)'}</div>
             <div class='muted'>lim = макс. notional одного open/add, USDT; расчёт больше → skip; close без лимита</div>
-            <div class='muted'>build {html.escape(_build_summary().get('version','unknown'))} / server.py {html.escape(_build_summary().get('serverHash',''))}</div>
+            <div class='muted' id='build-footer'>{_build_footer_text()}</div>
             <div id='flash-status' class='flash-status'></div>
           </div>
         </div>
@@ -6147,7 +6178,16 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 if cell_out:
                     out[ticker] = cell_out
-            return self._json(200, {'cells': out})
+            b = _build_summary()
+            return self._json(200, {
+                'cells': out,
+                'build': {
+                    'version': b.get('version', ''),
+                    'appHash': b.get('appHash', ''),
+                    'builtLocal': b.get('builtLocal', ''),
+                    'text': _build_footer_text(),
+                },
+            })
         if route_path == '/api/effectiveness-overview':
             if not _has_permission(current_user, 'canViewJournal'):
                 return self._json(403, {'error': 'forbidden'})
