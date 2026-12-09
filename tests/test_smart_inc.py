@@ -1017,6 +1017,59 @@ class ExecuteBingXFlipSkipTest(unittest.TestCase):
         self.assertEqual(self._place_calls(), [])
         self.assertEqual(result.get('skipReason'), 'limit_reached')
 
+    def test_existing_short_within_window_skips_add(self):
+        # SP500 2026-12-08: short 0.0548@7256.2 vs mark 7257.4, tStep=1.5,
+        # tal=2 w_tal=3 → gap 1.2 < wind 4.5 → avg_within_window; existing
+        # position must NOT fall through to hours (no 100-qty add).
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 11.0
+
+        class ShortPosBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': [{
+                    'symbol': 'TESTUSDT', 'positionSide': 'SHORT',
+                    'positionAmt': '0.0548', 'avgPrice': '7256.2',
+                    'entryPrice': '7256.2', 'markPrice': '7257.4',
+                    'unrealizedProfit': '-0.07', 'available': '0.0548',
+                }]}
+
+        execution.BingXBroker = ShortPosBroker
+        import asyncio
+        dest = self._destination(tStep=1.5)
+        payload = dict(self._payload(), tal=2, w_tal=3)
+        result = asyncio.run(execution._execute_bingx(payload, dest))
+        self.assertEqual(self._place_calls(), [], 'existing pos + within window → no add')
+        res = result.get('results') or {}
+        self.assertTrue(res.get('skipped'), result)
+        self.assertEqual(res.get('skipReason'), 'avg_within_window')
+        si = (result.get('request') or {}).get('smartInc') or {}
+        self.assertEqual(si.get('windGate'), 'within_window')
+
+    def test_existing_short_in_tal_range_skips_add(self):
+        # gap 1.2 ≤ tal_eff 4.5 but > wind 0.75 → avg allowed yet need=0 →
+        # avg_already_in_range (no hours fallback for existing positions).
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 11.0
+
+        class ShortPosBroker(FlipFakeBingXBroker):
+            def get_positions(self, symbol=None):
+                self.calls.append(('get_positions', symbol))
+                return {'data': [{
+                    'symbol': 'TESTUSDT', 'positionSide': 'SHORT',
+                    'positionAmt': '0.0548', 'avgPrice': '7256.2',
+                    'entryPrice': '7256.2', 'markPrice': '7257.4',
+                    'unrealizedProfit': '-0.07', 'available': '0.0548',
+                }]}
+
+        execution.BingXBroker = ShortPosBroker
+        import asyncio
+        dest = self._destination(tStep=1.5)
+        payload = dict(self._payload(), tal=3, w_tal=0.5)
+        result = asyncio.run(execution._execute_bingx(payload, dest))
+        self.assertEqual(self._place_calls(), [])
+        res = result.get('results') or {}
+        self.assertTrue(res.get('skipped'), result)
+        self.assertEqual(res.get('skipReason'), 'avg_already_in_range')
+
 
 class FakeBybitBroker:
     """Minimal Bybit fake: records place_order(qty_kind) for avg_tol units."""
@@ -1111,6 +1164,18 @@ class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
         result = asyncio.run(execution._execute_bybit(self._payload(), dest))
         self.assertTrue(result.get('skipped'), result)
         self.assertEqual(result.get('skipReason'), 'limit_reached')
+        self.assertIsNone(FakeBybitBroker.last_qty)
+
+    def test_existing_pos_within_window_skips_add(self):
+        # Existing long 90 vs mark 100 (gap 10); w_tal=10 × tStep 2 = wind 20
+        # → within_window → no hours fallback for existing positions.
+        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 5.0
+        import asyncio
+        payload = dict(self._payload(), w_tal=10)
+        result = asyncio.run(execution._execute_bybit(payload, self._destination()))
+        res = result.get('results') or {}
+        self.assertTrue(res.get('skipped'), result)
+        self.assertEqual(res.get('skipReason'), 'avg_within_window')
         self.assertIsNone(FakeBybitBroker.last_qty)
 
     def test_same_bar_dry_run_still_skips(self):

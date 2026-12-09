@@ -931,10 +931,13 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 _wind = smart_inc_effective_window(_t_step, payload)
                 _mark = pos_mark or pos_avg
                 if not smart_inc_avg_tol_allowed(pos_avg, _mark, _wind):
-                    # Inside w_tal×tStep window: no avg_tol; base/hours path unchanged.
+                    # Inside w_tal×tStep window: no avg_tol — existing position →
+                    # no add this signal (hours growth sizes NEW positions only).
+                    smart_inc_skip = True
                     if smart_inc_applied is None:
                         smart_inc_applied = {}
                     smart_inc_applied.update({
+                        'mode': 'avg_tol',
                         'tStep': _t_step,
                         'talMult': _t_mult,
                         'windMult': _w_mult,
@@ -945,6 +948,8 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         'posQty': pos_qty,
                         'avgPrice': pos_avg,
                         'markPrice': pos_mark,
+                        'reason': 'avg_within_window',
+                        'qty': quantity,
                     })
                 elif _eff_tal is None:
                     # No hook tal multiplier → no avg sizing this signal; hours path.
@@ -952,23 +957,20 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 else:
                     need = smart_inc_required_add_qty(pos_qty, pos_avg, _mark, target_direction, _eff_tal)
                     if need is not None and need <= 1e-12:
-                        # In tol range: same-hour → skip; otherwise hours growth.
-                        if same_bar:
-                            smart_inc_skip = True
-                            smart_inc_applied = {
-                                'mode': 'avg_tol',
-                                'tol': _eff_tal,
-                                'tStep': _t_step,
-                                'talMult': _t_mult,
-                                'posQty': pos_qty,
-                                'avgPrice': pos_avg,
-                                'markPrice': pos_mark,
-                                'requiredAddQty': 0.0,
-                                'reason': 'avg_already_in_range',
-                                'qty': quantity,
-                            }
-                        else:
-                            add_mode = False
+                        # In tol range → no add (hours growth sizes NEW positions only).
+                        smart_inc_skip = True
+                        smart_inc_applied = {
+                            'mode': 'avg_tol',
+                            'tol': _eff_tal,
+                            'tStep': _t_step,
+                            'talMult': _t_mult,
+                            'posQty': pos_qty,
+                            'avgPrice': pos_avg,
+                            'markPrice': pos_mark,
+                            'requiredAddQty': 0.0,
+                            'reason': 'avg_already_in_range',
+                            'qty': quantity,
+                        }
                     elif need is not None:
                         # Outside tol → catch up (works even same-hour).
                         avg_handled = True
@@ -1192,6 +1194,8 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
         smart_inc_skip_reason = 'smart_inc_avg_in_range'
         if smart_inc_applied and smart_inc_applied.get('reason') in ('need_below_min_qty', 'need_below_min_usdt'):
             smart_inc_skip_reason = 'smart_inc_need_below_min'
+        elif smart_inc_applied and smart_inc_applied.get('reason') in ('avg_within_window', 'avg_already_in_range'):
+            smart_inc_skip_reason = str(smart_inc_applied.get('reason'))
         elif smart_inc_applied and smart_inc_applied.get('mode') in ('hours', 'bars'):
             smart_inc_skip_reason = 'smart_inc_same_bar'
         request_payload['openSkippedBySmartInc'] = True
@@ -1706,7 +1710,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
         result = await asyncio.to_thread(_run)
 
-        return {
+        response = {
             'broker': broker,
             'symbol': symbol,
             'category': category,
@@ -1714,6 +1718,12 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
             'request': request_payload,
             'results': result,
         }
+        # _run skip results must stay visible at the top level — journal status
+        # (skipped / yellow bg) reads dest['skipped'], not results.
+        if isinstance(result, dict) and result.get('skipped'):
+            response['skipped'] = True
+            response['skipReason'] = str(result.get('skipReason') or '')
+        return response
     except Exception as e:
         return {
             'broker': broker,
@@ -2655,10 +2665,13 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 _wind = smart_inc_effective_window(_t_step, payload)
                 _mark = pos_mark or pos_avg
                 if not smart_inc_avg_tol_allowed(pos_avg, _mark, _wind):
-                    # Inside w_tal×tStep window: no avg_tol; base/hours path unchanged.
+                    # Inside w_tal×tStep window: no avg_tol — existing position →
+                    # no add this signal (hours growth sizes NEW positions only).
+                    smart_inc_skip = True
                     if smart_inc_applied is None:
                         smart_inc_applied = {}
                     smart_inc_applied.update({
+                        'mode': 'avg_tol',
                         'tStep': _t_step,
                         'talMult': _t_mult,
                         'windMult': _w_mult,
@@ -2669,6 +2682,8 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         'posQty': pos_qty,
                         'avgPrice': pos_avg,
                         'markPrice': pos_mark,
+                        'reason': 'avg_within_window',
+                        'qty': quantity,
                     })
                 elif _eff_tal is None:
                     # No hook tal multiplier → no avg sizing this signal; hours path.
@@ -2676,23 +2691,20 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 else:
                     need = smart_inc_required_add_qty(pos_qty, pos_avg, _mark, target_direction, _eff_tal)
                     if need is not None and need <= 1e-12:
-                        # In tol range: same-hour → skip; otherwise hours growth.
-                        if same_bar:
-                            smart_inc_skip = True
-                            smart_inc_applied = {
-                                'mode': 'avg_tol',
-                                'tol': _eff_tal,
-                                'tStep': _t_step,
-                                'talMult': _t_mult,
-                                'posQty': pos_qty,
-                                'avgPrice': pos_avg,
-                                'markPrice': pos_mark,
-                                'requiredAddQty': 0.0,
-                                'reason': 'avg_already_in_range',
-                                'qty': quantity,
-                            }
-                        else:
-                            add_mode = False
+                        # In tol range → no add (hours growth sizes NEW positions only).
+                        smart_inc_skip = True
+                        smart_inc_applied = {
+                            'mode': 'avg_tol',
+                            'tol': _eff_tal,
+                            'tStep': _t_step,
+                            'talMult': _t_mult,
+                            'posQty': pos_qty,
+                            'avgPrice': pos_avg,
+                            'markPrice': pos_mark,
+                            'requiredAddQty': 0.0,
+                            'reason': 'avg_already_in_range',
+                            'qty': quantity,
+                        }
                     elif need is not None:
                         # Outside tol → catch up (works even same-hour).
                         avg_handled = True
@@ -2950,6 +2962,8 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
         smart_inc_skip_reason = 'smart_inc_avg_in_range'
         if smart_inc_applied and smart_inc_applied.get('reason') in ('need_below_min_qty', 'need_below_min_usdt'):
             smart_inc_skip_reason = 'smart_inc_need_below_min'
+        elif smart_inc_applied and smart_inc_applied.get('reason') in ('avg_within_window', 'avg_already_in_range'):
+            smart_inc_skip_reason = str(smart_inc_applied.get('reason'))
         elif smart_inc_applied and smart_inc_applied.get('mode') in ('hours', 'bars'):
             smart_inc_skip_reason = 'smart_inc_same_bar'
         request_payload['openSkippedBySmartInc'] = True
@@ -3744,6 +3758,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 result = {
                     'code': 0,
                     'msg': f'open skipped: {_open_skip_reason}',
+                    'skipped': True,
                     'openLimitSkip': bool(open_limit_skip),
                     'openSmartIncSkip': bool(smart_inc_skip),
                     'skipReason': _open_skip_reason,
@@ -4195,6 +4210,11 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             'request': request_payload,
             'results': result,
         }
+        # _run skip results must stay visible at the top level — journal status
+        # (skipped / yellow bg) reads dest['skipped'], not results.
+        if isinstance(result, dict) and result.get('skipped'):
+            response_payload['skipped'] = True
+            response_payload['skipReason'] = str(result.get('skipReason') or '')
         if dry_run:
             response_payload['dryRun'] = True
         if business_error:

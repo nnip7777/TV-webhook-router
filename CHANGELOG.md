@@ -1,3 +1,6 @@
+## 2026.11.21-022
+- **Existing position + tal/w_tal «не добавлять» → skip add (hours только для новых):** SP500-инцидент (short 0.0548@7256.2, mark 7257.4, tStep 1.5, tal 2, w_tal 3): gap 1.2 < wind 4.5 → `windGate=within_window`, но код падал на hours (bars 11 × qty 10 → 100) и шёл в false-limit. Теперь `within_window` и `avg_in_range` у существующей позиции → **чистый skip add** (`avg_within_window` / `avg_already_in_range`); hours-путь размеряет только **новые** позиции. Close/keep по C-A работают. Плюс: `_run`-skip теперь пробрасывает `skipped`/`skipReason` через обёртку ответа — журнал корректно статусит `skipped` (жёлтый фон) вместо `placed`. 158 tests OK.
+
 ## 2026.11.21-021
 - **Fix limit gate units (false `limit_reached`) + yellow skip in journal:** the limit compared hours-scaled qty as **contracts** (`qty × price`) while the wire order is **`openQtyKind=usdt`** (`quoteOrderQty`) — SP500 cell (`qtyKind:contracts`, qty=10, limit=2000) sized 100 → gate saw 100×7250=725k ≫ 2000 → skip, but the real order would have been **100 USDT**. Now the gate + journal `sizingBasis` use the **wire unit**: BingX `open_qty_kind` (always usdt), Bybit avg_tol → contracts (mirrors `order_qty_kind`). Journal: **skipped rows get a soft yellow background** (`.journal-row-skipped`). 155 tests OK.
 
