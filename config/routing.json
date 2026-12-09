@@ -31,7 +31,7 @@
           "broker": "bingx",
           "symbol": "XAUT-USDT",
           "limits": {
-            "minQty": 0.00052,
+            "minQty": 0.000533,
             "minUsdt": 2,
             "qtyStep": "0.000001",
             "priceStep": 0.01,
@@ -48,7 +48,7 @@
                 "makerFeeRate": 0.0002,
                 "takerFeeRate": 0.0005,
                 "tradeMinLimit": 0,
-                "tradeMinQuantity": 0.00052,
+                "tradeMinQuantity": 0.000533,
                 "tradeMinUSDT": 2,
                 "currency": "USDT",
                 "asset": "XAUT",
@@ -73,7 +73,7 @@
                 "makerFeeRate": 0.0002,
                 "takerFeeRate": 0.0005,
                 "tradeMinLimit": 0,
-                "tradeMinQuantity": 0.00052,
+                "tradeMinQuantity": 0.000533,
                 "tradeMinUSDT": 2,
                 "currency": "USDT",
                 "asset": "XAUT",
@@ -171,7 +171,7 @@
           "broker": "bingx",
           "symbol": "NCCO7241NATGAS2USD-USDT",
           "limits": {
-            "minQty": 0.573,
+            "minQty": 0.581,
             "minUsdt": 2,
             "qtyStep": "0.001",
             "priceStep": 0.001,
@@ -188,7 +188,7 @@
                 "makerFeeRate": 0.0002,
                 "takerFeeRate": 0.0005,
                 "tradeMinLimit": 0,
-                "tradeMinQuantity": 0.573,
+                "tradeMinQuantity": 0.581,
                 "tradeMinUSDT": 2,
                 "currency": "USDT",
                 "asset": "NCCO7241NATGAS2USD",
@@ -213,7 +213,7 @@
                 "makerFeeRate": 0.0002,
                 "takerFeeRate": 0.0005,
                 "tradeMinLimit": 0,
-                "tradeMinQuantity": 0.573,
+                "tradeMinQuantity": 0.581,
                 "tradeMinUSDT": 2,
                 "currency": "USDT",
                 "asset": "NCCO7241NATGAS2USD",
@@ -235,10 +235,10 @@
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
-          "tStep": 0.001,
-          "tal": 11.0,
-          "w_tal": 17.0,
-          "Wind_tal": 17.0,
+          "tStep": 0.0015,
+          "tal": 2.0,
+          "w_tal": 3.0,
+          "Wind_tal": 3.0,
           "smartIncTf": 5,
           "qty": 7,
           "qtyKind": "contracts",
@@ -246,7 +246,7 @@
         }
       ],
       "uiCreatedAt": "2026-11-02T12:52:17.594310Z",
-      "uiUpdatedAt": "2026-11-30T16:38:51.993194Z"
+      "uiUpdatedAt": "2026-12-08T12:03:26.799204Z"
     },
     {
       "id": "ui-ff1",
@@ -288,6 +288,108 @@
       ],
       "uiCreatedAt": "2026-11-02T13:51:53.929059Z",
       "uiUpdatedAt": "2026-11-13T16:31:43.398808Z"
+    },
+    {
+      "id": "ui-sp500usdt-p",
+      "name": "UI mapping for SP500USDT.P",
+      "enabled": true,
+      "uiManaged": true,
+      "match": {
+        "sourceTicker": [
+          "SP500USDT.P"
+        ],
+        "side": "*",
+        "source": [
+          "TV"
+        ]
+      },
+      "destinations": [
+        {
+          "account": "swap",
+          "category": "swap",
+          "executionMode": "maker",
+          "qtyMode": "fixed",
+          "positionSide": "BOTH",
+          "testnet": false,
+          "broker": "bingx",
+          "symbol": "NCSISP5002USD-USDT",
+          "limits": {
+            "minQty": 0.0003,
+            "minUsdt": 2,
+            "qtyStep": "0.0001",
+            "priceStep": 0.1,
+            "quantityPrecision": 4,
+            "pricePrecision": 1,
+            "raw": {
+              "symbol": {
+                "contractId": "102082",
+                "symbol": "NCSISP5002USD-USDT",
+                "size": "0.0001",
+                "quantityPrecision": 4,
+                "pricePrecision": 1,
+                "feeRate": 0.0005,
+                "makerFeeRate": 0.0002,
+                "takerFeeRate": 0.0005,
+                "tradeMinLimit": 0,
+                "tradeMinQuantity": 0.0003,
+                "tradeMinUSDT": 2,
+                "currency": "USDT",
+                "asset": "NCSISP5002USD",
+                "status": 1,
+                "apiStateOpen": "true",
+                "apiStateClose": "true",
+                "ensureTrigger": false,
+                "triggerFeeRate": "0.00200000",
+                "brokerState": false,
+                "launchTime": 1764145200000,
+                "maintainTime": 0,
+                "offTime": 0,
+                "displayName": "SP500-USDT"
+              },
+              "contract": {
+                "contractId": "102082",
+                "symbol": "NCSISP5002USD-USDT",
+                "size": "0.0001",
+                "quantityPrecision": 4,
+                "pricePrecision": 1,
+                "feeRate": 0.0005,
+                "makerFeeRate": 0.0002,
+                "takerFeeRate": 0.0005,
+                "tradeMinLimit": 0,
+                "tradeMinQuantity": 0.0003,
+                "tradeMinUSDT": 2,
+                "currency": "USDT",
+                "asset": "NCSISP5002USD",
+                "status": 1,
+                "apiStateOpen": "true",
+                "apiStateClose": "true",
+                "ensureTrigger": false,
+                "triggerFeeRate": "0.00200000",
+                "brokerState": false,
+                "launchTime": 1764145200000,
+                "maintainTime": 0,
+                "offTime": 0,
+                "displayName": "SP500-USDT"
+              }
+            }
+          },
+          "riskPct": 15.0,
+          "marginType": "ISOLATED",
+          "cross": true,
+          "limit": 2000.0,
+          "smartInc": true,
+          "tStep": 1.5,
+          "tal": 2.0,
+          "w_tal": 3.0,
+          "Wind_tal": 3.0,
+          "smartIncTf": 60,
+          "qty": 10,
+          "qtyKind": "contracts",
+          "sideMode": "sign"
+        }
+      ],
+      "uiCreatedAt": "2026-12-07T04:20:09.852287Z",
+      "uiUpdatedAt": "2026-12-08T14:55:57.131945Z"
     }
   ],
   "brokers": {
@@ -392,14 +494,14 @@
           "v2": "public"
         },
         "responseSnippet": {
-          "v3": "{'code': 100400, 'msg': 'this api is not exist,please refer to the API docs https://bingx-api.github.io/docs', 'timestamp': 1794909654725, '_http_status': 200, '_base_url': 'https://open-api.bingx.com', '_request_path': '/openApi/swap/v3/quote/symbols', '_request_query': '', '_request_mode': 'public'}",
+          "v3": "{'code': 100400, 'msg': 'this api is not exist,please refer to the API docs https://bingx-api.github.io/docs', 'timestamp': 1796656264607, '_http_status': 200, '_base_url': 'https://open-api.bingx.com', '_request_path': '/openApi/swap/v3/quote/symbols', '_request_query': '', '_request_mode': 'public'}",
           "v2": "{'code': 0, 'msg': '', 'data': [{'contractId': '100', 'symbol': 'BTC-USDT', 'size': '0.0001', 'quantityPrecision': 4, 'pricePrecision': 1, 'feeRate': 0.0005, 'makerFeeRate': 0.0002, 'takerFeeRate': 0.0005, 'tradeMinLimit': 0, 'tradeMinQuantity': 0.0001, 'tradeMinUSDT': 2, 'currency': 'USDT', 'asset': 'BTC', 'status': 1, 'apiStateOpen': 'true', 'apiStateClose': 'true', 'ensureTrigger': True, 'triggerFeeRate': '0.00050000', 'brokerState': False, 'launchTime': 1586275200000, 'maintainTime': 0, 'off"
         },
         "rawCount": 0,
-        "contractCount": 1340,
+        "contractCount": 1356,
         "filteredOutClosed": 149,
         "filteredOutInvalid": 0,
-        "symbolsKept": 4020,
+        "symbolsKept": 4068,
         "containsGasUsdt": true,
         "sampleSymbols": [
           "BTC-USDT",
