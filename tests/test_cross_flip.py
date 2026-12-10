@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,8 @@ from execution import (  # noqa: E402
     bingx_cross_symbols,
     fetch_taker_fee_rate_pct,
     flip_close_net_pnl,
+    flip_close_should_keep,
+    position_funding_pnl,
     should_keep_opposite_on_cross,
 )
 
@@ -216,6 +219,132 @@ class BingxSetMarginTypeWireEnumTest(unittest.TestCase):
     def test_crosed_passthrough(self):
         cap = self._capture('CROSSED')
         self.assertEqual(cap['params'].get('marginType'), 'CROSSED')
+
+
+FLIP_FLAGS = (
+    'FLIP_CLOSE_ONLY_PROFITABLE',
+    'FLIP_CLOSE_COUNT_FEES',
+    'FLIP_CLOSE_COUNT_FUNDING_PROFIT',
+    'FLIP_CLOSE_COUNT_FUNDING_LOSS',
+)
+
+
+class FlipCloseFinalPnlTest(unittest.TestCase):
+    """finalPnl gate with Settings FLIP_CLOSE_* flags (default = close only
+    profitable: fees in, funding loss in, funding profit as extra)."""
+
+    def setUp(self):
+        self._saved = {k: os.environ.pop(k, None) for k in FLIP_FLAGS}
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _net(self, upnl, entry=0.0, notional=40.0, **kw):
+        kw.setdefault('fee_rate_pct', 0.05)
+        kw.setdefault('fee_source', 'test')
+        return flip_close_net_pnl(upnl, entry, notional, **kw)
+
+    def test_default_counts_fees_and_funding_loss(self):
+        # price 0.10, fees 0.04, funding −0.5 → final −0.44 → keep.
+        # Invariant: upnl = price + accrued funding (accrued 0 here → upnl = price).
+        net = self._net(0.10, entry=0.02, price_pnl=0.10, settled_funding=-0.5)
+        self.assertAlmostEqual(net['finalPnl'], 0.10 - 0.04 - 0.5, places=9)
+        self.assertTrue(flip_close_should_keep(net['finalPnl']))
+
+    def test_default_excludes_funding_profit(self):
+        # price −0.10, fees 0.04, funding +0.5 → final −0.14 (profit is extra) → keep.
+        net = self._net(-0.10, entry=0.02, price_pnl=-0.10, settled_funding=0.5)
+        self.assertAlmostEqual(net['finalPnl'], -0.10 - 0.04, places=9)
+        self.assertTrue(flip_close_should_keep(net['finalPnl']))
+        # With the profit flag ON the same trade closes:
+        os.environ['FLIP_CLOSE_COUNT_FUNDING_PROFIT'] = 'true'
+        net2 = self._net(-0.10, entry=0.02, price_pnl=-0.10, settled_funding=0.5)
+        self.assertGreater(net2['finalPnl'], 0.0)
+        self.assertFalse(flip_close_should_keep(net2['finalPnl']))
+
+    def test_funding_loss_flag_off_ignores_loss(self):
+        os.environ['FLIP_CLOSE_COUNT_FUNDING_LOSS'] = 'false'
+        net = self._net(0.12, entry=0.02, price_pnl=0.10, settled_funding=-0.5)
+        self.assertAlmostEqual(net['finalPnl'], 0.10 - 0.04, places=9)
+        self.assertFalse(flip_close_should_keep(net['finalPnl']))
+
+    def test_only_profitable_off_closes_at_loss(self):
+        net = self._net(-1.0, entry=0.0, price_pnl=-1.0, settled_funding=0.0)
+        self.assertLess(net['finalPnl'], 0.0)
+        os.environ['FLIP_CLOSE_ONLY_PROFITABLE'] = 'false'
+        self.assertFalse(flip_close_should_keep(net['finalPnl']))
+
+    def test_fees_flag_off_excludes_commissions(self):
+        os.environ['FLIP_CLOSE_COUNT_FEES'] = 'false'
+        net = self._net(0.0, entry=1.0, price_pnl=0.0, settled_funding=0.0)
+        self.assertAlmostEqual(net['finalPnl'], 0.0, places=9)
+
+    def test_accrued_derived_from_upnl_minus_price(self):
+        # upnl includes accrued funding: 0.30 = price 0.10 + accrued 0.20.
+        net = self._net(0.30, entry=0.0, notional=0.0, price_pnl=0.10, settled_funding=0.0)
+        self.assertAlmostEqual(net['fundingTotal'], 0.20, places=9)
+        # funding profit excluded by default → final = price only (no fees at notional 0).
+        self.assertAlmostEqual(net['finalPnl'], 0.10, places=9)
+
+    def test_unknown_upnl_final_still_closes(self):
+        net = flip_close_net_pnl(None, 0.0, 40.0, fee_rate_pct=0.05, fee_source='test')
+        self.assertIsNone(net['finalPnl'])
+        self.assertFalse(flip_close_should_keep(net['finalPnl']))
+
+
+class PositionFundingLocalTest(unittest.TestCase):
+    """Settled funding is read from the local store (0 RTT on the close path)."""
+
+    def setUp(self):
+        import sqlite3 as _sqlite3
+        from pathlib import Path as _Path
+        import analytics
+        fd, self.db_path = tempfile.mkstemp(suffix='.sqlite3')
+        os.close(fd)
+        self._orig_path = analytics.ANALYTICS_DB_PATH
+        analytics.ANALYTICS_DB_PATH = _Path(self.db_path)
+        conn = _sqlite3.connect(self.db_path)
+        conn.executescript(analytics.SCHEMA_SQL)
+        conn.execute(
+            "INSERT INTO exchange_income(income_id, broker, symbol, income_type, income, asset, trade_id, order_id, observed_at, raw_json) "
+            "VALUES ('f1', 'bingx', 'TEST-USDT', 'FUNDING_FEE', -1.5, 'USDT', '', '', '2026-12-10T05:00:00+03:00', '')"
+        )
+        conn.execute(
+            "INSERT INTO exchange_income(income_id, broker, symbol, income_type, income, asset, trade_id, order_id, observed_at, raw_json) "
+            "VALUES ('f2', 'bingx', 'TEST-USDT', 'FUNDING_FEE', 0.5, 'USDT', '', '', '2026-12-10T13:00:00+03:00', '')"
+        )
+        conn.execute(
+            "INSERT INTO exchange_income(income_id, broker, symbol, income_type, income, asset, trade_id, order_id, observed_at, raw_json) "
+            "VALUES ('f3', 'bingx', 'TEST-USDT', 'REALIZED_PNL', 9.9, 'USDT', '', '', '2026-12-10T13:00:00+03:00', '')"
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        import analytics
+        analytics.ANALYTICS_DB_PATH = self._orig_path
+        os.unlink(self.db_path)
+
+    def test_local_sum_excludes_other_types(self):
+        import analytics
+        from datetime import datetime as _dt, timezone as _tz
+        since_ms = int(_dt(2026, 12, 10, tzinfo=_tz.utc).timestamp() * 1000)
+        total = analytics.sum_funding_income('bingx', 'TEST-USDT', since_ms)
+        self.assertAlmostEqual(total, -1.0, places=9)  # −1.5 + 0.5, REALIZED_PNL ignored
+
+    def test_position_funding_reads_local_without_network(self):
+        from datetime import datetime as _dt, timezone as _tz
+        since_ms = int(_dt(2026, 12, 10, tzinfo=_tz.utc).timestamp() * 1000)
+        # Rows exist → no fallback fetch (network would fail/return 0 anyway).
+        total = position_funding_pnl('bingx', 'TEST-USDT', since_ms)
+        self.assertAlmostEqual(total, -1.0, places=9)
+
+    def test_zero_on_bad_args(self):
+        self.assertEqual(position_funding_pnl('', '', 0), 0.0)
 
 
 if __name__ == '__main__':

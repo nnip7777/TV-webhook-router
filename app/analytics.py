@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -1846,6 +1847,149 @@ def sync_account_fills(broker: str, lookback_hours: int = 72) -> Dict[str, Any]:
         return result
     except Exception as e:
         return {'ok': False, 'imported': 0, 'skipped': 0, 'error': str(e)}
+
+
+def sum_funding_income(broker: str, symbol: str, since_ms: int) -> float:
+    """Local sum of settled FUNDING_FEE records for symbol since since_ms (0 RTT).
+
+    Written by sync_funding_income (background); the flip-close decision path
+    reads ONLY this — no exchange requests during a close.
+    """
+    broker = str(broker or '').strip().lower()
+    symbol = str(symbol or '').strip()
+    if not broker or not symbol or since_ms <= 0:
+        return 0.0
+    try:
+        since_iso = datetime.fromtimestamp(since_ms / 1000, tz=LOCAL_TZ).isoformat()
+    except Exception:
+        return 0.0
+    try:
+        with _DB_LOCK:
+            with _db() as conn:
+                row = conn.execute(
+                    '''SELECT COALESCE(SUM(income), 0) AS s FROM exchange_income
+                       WHERE broker=? AND symbol=? AND income_type='FUNDING_FEE'
+                         AND observed_at >= ?''',
+                    (broker, symbol, since_iso),
+                ).fetchone()
+        return float(row['s'] if row else 0.0)
+    except Exception:
+        return 0.0
+
+
+def sync_funding_income(broker: str, symbol: str, since_ms: int) -> Dict[str, Any]:
+    """Fetch settled funding records (BingX income / Bybit transaction-log) → local store.
+
+    Background use only (funding-sync loop, every 60s for open positions) —
+    settlement cadence differs per symbol (gas 4h, SP500/AMD 8h) but records are
+    summed regardless; exchange needs 15-60s after each settlement to compute,
+    so periodic polling picks them up shortly after they appear.
+    """
+    broker = str(broker or '').strip().lower()
+    symbol = str(symbol or '').strip()
+    if not broker or not symbol or since_ms <= 0:
+        return {'ok': False, 'sum': 0.0, 'error': 'bad_args'}
+    end_ms = int(time.time() * 1000)
+    rows_out: List[Dict[str, Any]] = []
+    try:
+        if broker == 'bingx':
+            from bingx_adapter import BingXBroker
+            client = BingXBroker(testnet=False)
+            payload = client.get_income(symbol=symbol, income_type='FUNDING_FEE', start_time=since_ms, end_time=end_ms, limit=1000)
+            data = (payload or {}).get('data') or []
+            if isinstance(data, dict):
+                data = [data]
+            for row in data:
+                if not isinstance(row, dict):
+                    continue
+                ts_val = row.get('time')
+                observed_at = ''
+                if ts_val not in (None, ''):
+                    try:
+                        observed_at = datetime.fromtimestamp(int(ts_val) / 1000, tz=LOCAL_TZ).isoformat()
+                    except Exception:
+                        observed_at = ''
+                if not observed_at:
+                    continue
+                trade_id = str(row.get('tradeId') or '')
+                rows_out.append({
+                    'income_id': f'income:{broker}:{symbol}:FUNDING_FEE:{trade_id or ts_val}',
+                    'observed_at': observed_at,
+                    'income': _to_float(row.get('income')),
+                    'asset': str(row.get('asset') or 'USDT'),
+                })
+        elif broker == 'bybit':
+            from bybit_adapter import BybitBroker
+            client = BybitBroker()
+            cursor = ''
+            params: Dict[str, Any] = {
+                'accountType': 'UNIFIED', 'startTime': since_ms, 'endTime': end_ms,
+                'symbol': symbol, 'limit': 200,
+            }
+            for _page in range(10):
+                if cursor:
+                    params['cursor'] = cursor
+                resp = client._request('GET', '/v5/account/transaction-log', params=params)
+                res = (resp or {}).get('result') or {}
+                for row in (res.get('list') or []):
+                    if not isinstance(row, dict):
+                        continue
+                    if 'FUNDING' not in str(row.get('type') or '').upper():
+                        continue
+                    row_symbol = str(row.get('symbol') or '')
+                    if row_symbol and row_symbol != symbol:
+                        continue
+                    amount = None
+                    for key in ('change', 'cashFlow', 'amount', 'income'):
+                        val = row.get(key)
+                        if val not in (None, ''):
+                            try:
+                                amount = float(val)
+                                break
+                            except (TypeError, ValueError):
+                                continue
+                    if amount is None:
+                        continue
+                    ts_val = row.get('time')
+                    observed_at = ''
+                    if ts_val not in (None, ''):
+                        try:
+                            observed_at = datetime.fromtimestamp(int(ts_val) / 1000, tz=LOCAL_TZ).isoformat()
+                        except Exception:
+                            observed_at = ''
+                    if not observed_at:
+                        continue
+                    rows_out.append({
+                        'income_id': f'income:{broker}:{symbol}:FUNDING_FEE:{row.get("id") or ts_val}',
+                        'observed_at': observed_at,
+                        'income': amount,
+                        'asset': str(row.get('currency') or 'USDT'),
+                    })
+                cursor = str(res.get('nextPageCursor') or '')
+                if not cursor:
+                    break
+        else:
+            return {'ok': False, 'sum': 0.0, 'error': f'unsupported broker: {broker}'}
+    except Exception as e:
+        return {'ok': False, 'sum': 0.0, 'error': str(e)}
+
+    try:
+        with _DB_LOCK:
+            with _db() as conn:
+                _ensure_counter_keys(conn)
+                for rec in rows_out:
+                    exists = conn.execute('SELECT 1 FROM exchange_income WHERE income_id = ?', (rec['income_id'],)).fetchone()
+                    if exists:
+                        continue
+                    conn.execute(
+                        '''INSERT OR IGNORE INTO exchange_income(income_id, broker, symbol, income_type, income, asset, trade_id, order_id, observed_at, raw_json)
+                        VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                        (rec['income_id'], broker, symbol, 'FUNDING_FEE', rec['income'], rec['asset'], '', '', rec['observed_at'], ''),
+                    )
+                _refresh_counters(conn)
+    except Exception as e:
+        return {'ok': False, 'sum': 0.0, 'error': str(e)}
+    return {'ok': True, 'sum': sum_funding_income(broker, symbol, since_ms)}
 
 
 def sync_exchange_income(broker: str, symbol: str = '', lookback_hours: int = 72, since_iso: str = '') -> Dict[str, Any]:

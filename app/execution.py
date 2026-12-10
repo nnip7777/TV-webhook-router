@@ -23,7 +23,7 @@ from bingx_adapter import BingXBroker
 from bybit_adapter import BybitBroker
 from finam_adapter import FinamBroker
 from schwab_adapter import SchwabBroker
-from settings import SMART_EXECUTOR_PATH, env_bool_per_broker, env_float, env_float_per_broker, env_int, env_int_per_broker
+from settings import SMART_EXECUTOR_PATH, env_bool, env_bool_per_broker, env_float, env_float_per_broker, env_int, env_int_per_broker
 
 # smart-inc: multiplier = bars of the cell TF since last fill (not raw hours).
 
@@ -253,14 +253,22 @@ def flip_close_net_pnl(
     client: Any = None,
     fee_rate_pct: float | None = None,
     fee_source: str = '',
+    price_pnl: float | None = None,
+    settled_funding: float = 0.0,
 ) -> Dict[str, Any]:
     """PnL components for keep/close on flip.
 
-    netPnl = upnl − entry fees − exit fee — KEEP/CLOSE gate: never close into
-    a loss (user rule: all commissions count, even already-paid entry fees).
-    decisionPnl = upnl − exit fee — journal context only.
+    finalPnl — THE gate (Settings FLIP_CLOSE_* flags, default = «close only
+    profitable by final PnL: count entry+exit fees, count funding loss, treat
+    funding profit as extra»):
+      price_pnl (or upnl when not given)
+      − [FLIP_CLOSE_COUNT_FEES] entry + exit fees
+      ± funding_total (accrued = upnl − price_pnl + settled records), where
+        funding > 0 added only if FLIP_CLOSE_COUNT_FUNDING_PROFIT (default off),
+        funding < 0 added only if FLIP_CLOSE_COUNT_FUNDING_LOSS (default on).
+    netPnl = upnl − entry − exit — journal context.
     Exit rate: live exchange taker fee, fallback Settings FLIP_FEE_RATE_PCT.
-    Unknown/invalid upnl → decisionPnl=None (fails toward close, never keep).
+    Unknown upnl → decisionPnl/netPnl/finalPnl None (fails toward close).
     """
     upnl_known = True
     try:
@@ -284,6 +292,25 @@ def flip_close_net_pnl(
     exit_fee = notional_abs * rate_pct / 100.0
     decision = (upnl - exit_fee) if upnl_known else None
     net = (upnl - entry - exit_fee) if upnl_known else None
+
+    # finalPnl (Settings-gated) — price part + funding split by sign.
+    if not upnl_known:
+        final: float | None = None
+        price_part = None
+        funding_total = 0.0
+    else:
+        price_part = float(price_pnl) if price_pnl is not None else upnl
+        accrued = (upnl - price_part) if price_pnl is not None else 0.0
+        funding_total = float(settled_funding or 0.0) + accrued
+        final = price_part
+        if env_bool('FLIP_CLOSE_COUNT_FEES', True):
+            final -= entry + exit_fee
+        if funding_total > 0:
+            if env_bool('FLIP_CLOSE_COUNT_FUNDING_PROFIT', False):
+                final += funding_total
+        elif funding_total < 0:
+            if env_bool('FLIP_CLOSE_COUNT_FUNDING_LOSS', True):
+                final += funding_total
     return {
         'upnl': upnl,
         'upnlUnknown': not upnl_known,
@@ -293,20 +320,61 @@ def flip_close_net_pnl(
         'feeSource': source,
         'decisionPnl': decision,
         'netPnl': net,
+        'pricePnl': price_part,
+        'settledFunding': float(settled_funding or 0.0),
+        'fundingTotal': funding_total,
+        'finalPnl': final,
     }
 
 
 def should_keep_opposite_on_cross(net_pnl) -> bool:
     """True when closing now would realize a net loss → keep under hedge.
 
-    net_pnl = flip_close_net_pnl()['netPnl'] = upnl − entry fees − exit fee.
-    User rule: ALL commissions count (even already-paid entry fees) — never
-    close into a loss. Unknown/invalid netPnl fails toward close→open.
+    Numeric keep test on a PnL value; unknown/invalid → False (close→open).
     """
     try:
         return float(net_pnl or 0) < 0
     except (TypeError, ValueError):
         return False
+
+
+def flip_close_should_keep(final_pnl: Any) -> bool:
+    """Settings gate: keep on flip only when closing realizes a loss.
+
+    FLIP_CLOSE_ONLY_PROFITABLE (default on): keep iff finalPnl < 0.
+    Off → never keep (close always). Unknown finalPnl → close.
+    """
+    if not env_bool('FLIP_CLOSE_ONLY_PROFITABLE', True):
+        return False
+    return should_keep_opposite_on_cross(final_pnl)
+
+
+def position_funding_pnl(broker: str, symbol: str, open_ms: Any) -> float:
+    """Settled funding for an open position since open — LOCAL read (0 RTT).
+
+    Records come from the background funding-sync loop (60s, open positions
+    only). Fallback: one fetch when the local store has no rows yet (cold
+    start) — never on the hot path once synced. Accrued-since-last-settlement
+    is NOT fetched: it already lives in the exchange unrealisedPnl.
+    """
+    broker = str(broker or '').strip().lower()
+    symbol = str(symbol or '').strip()
+    try:
+        open_ms_i = int(float(open_ms))
+    except (TypeError, ValueError):
+        return 0.0
+    if not broker or not symbol or open_ms_i <= 0:
+        return 0.0
+    from analytics import sum_funding_income, sync_funding_income
+    total = sum_funding_income(broker, symbol, open_ms_i)
+    if total == 0.0:
+        # No local rows — either no settlements yet or store not warm: fetch once.
+        try:
+            sync_funding_income(broker, symbol, open_ms_i)
+            total = sum_funding_income(broker, symbol, open_ms_i)
+        except Exception:
+            pass
+    return total
 
 
 def _parse_positive_float(raw: Any) -> float | None:
@@ -1362,6 +1430,9 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 short_notional = 0.0
                 long_upnl_unknown = False
                 short_upnl_unknown = False
+                opposite_price_acc = 0.0
+                opposite_price_seen = False
+                opposite_open_ms: Optional[int] = None
                 observed_position_indexes = set()
                 for row in rows:
                     if not isinstance(row, dict):
@@ -1391,6 +1462,27 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         except Exception:
                             row_mark = 0.0
                     row_notional = size * row_mark
+                    # Capture opposite-leg price PnL + earliest open time locally:
+                    # finalPnl gate needs price-only PnL (funding is stripped out
+                    # of upnl) and funding records are read since position open.
+                    if size > 0 and row_side == ('sell' if target_direction == 'long' else 'buy'):
+                        _avg = 0.0
+                        for _ak in ('avgPrice', 'entryPrice'):
+                            try:
+                                _avg = abs(float(row.get(_ak) or 0))
+                                if _avg > 0:
+                                    break
+                            except Exception:
+                                _avg = 0.0
+                        if _avg > 0 and row_mark > 0:
+                            opposite_price_acc += (row_mark - _avg) * (size if row_side == 'buy' else -size)
+                            opposite_price_seen = True
+                        try:
+                            _ct = int(float(row.get('createdTime') or 0))
+                            if _ct > 0:
+                                opposite_open_ms = _ct if opposite_open_ms is None else min(opposite_open_ms, _ct)
+                        except Exception:
+                            pass
                     if row_side == 'buy' and size > 0:
                         long_size += size
                         long_upnl += row_upnl or 0.0
@@ -1452,12 +1544,14 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 opposite_net = flip_close_net_pnl(
                     opposite_upnl, opposite_entry_fees, opposite_notional,
                     broker=broker, symbol=symbol, client=client,
+                    price_pnl=(opposite_price_acc if opposite_price_seen else None),
+                    settled_funding=position_funding_pnl(broker, symbol, opposite_open_ms) if opposite_open_ms else 0.0,
                 )
                 request_payload['oppositeNetPnl'] = opposite_net
                 keep_opposite = bool(
                     target_mode_close_then_open
                     and cross_enabled
-                    and should_keep_opposite_on_cross(opposite_net.get('netPnl'))
+                    and flip_close_should_keep(opposite_net.get('finalPnl'))
                 )
 
                 def _mode_already_ok(resp: Any) -> bool:
@@ -1486,6 +1580,10 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         'exitFeeEst': opposite_net.get('exitFeeEst'),
                         'decisionPnl': opposite_net.get('decisionPnl'),
                         'netPnl': opposite_net.get('netPnl'),
+                        'finalPnl': opposite_net.get('finalPnl'),
+                        'pricePnl': opposite_net.get('pricePnl'),
+                        'fundingTotal': opposite_net.get('fundingTotal'),
+                        'settledFunding': opposite_net.get('settledFunding'),
                         'notional': opposite_notional,
                         'reason': 'cross_net_loss',
                     }
@@ -1516,6 +1614,10 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         'exitFeeEst': opposite_net.get('exitFeeEst'),
                         'decisionPnl': opposite_net.get('decisionPnl'),
                         'netPnl': opposite_net.get('netPnl'),
+                        'finalPnl': opposite_net.get('finalPnl'),
+                        'pricePnl': opposite_net.get('pricePnl'),
+                        'fundingTotal': opposite_net.get('fundingTotal'),
+                        'settledFunding': opposite_net.get('settledFunding'),
                         'notional': opposite_notional,
                     }
                     close_order_result = _bybit_walk_ioc(
@@ -3166,17 +3268,38 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                             except Exception:
                                 opposite_mark = 0.0
                         opposite_notional = opposite_qty_f * opposite_mark
+                        # Price-only PnL + open time for the finalPnl gate
+                        # (funding settled during hold is NOT in upnl).
+                        opposite_avg = 0.0
+                        for _ak in ('avgPrice', 'entryPrice', 'priceAvg', 'positionX'):
+                            try:
+                                opposite_avg = abs(float((opposite_row or {}).get(_ak) or 0))
+                                if opposite_avg > 0:
+                                    break
+                            except Exception:
+                                opposite_avg = 0.0
+                        opposite_price_pnl = None
+                        if opposite_row is not None and opposite_avg > 0 and opposite_mark > 0:
+                            _signed_qty = opposite_qty_f if opposite_side == 'LONG' else -opposite_qty_f
+                            opposite_price_pnl = (opposite_mark - opposite_avg) * _signed_qty
+                        opposite_open_ms = 0
+                        try:
+                            opposite_open_ms = int(float((opposite_row or {}).get('createTime') or 0))
+                        except Exception:
+                            opposite_open_ms = 0
                         opposite_open_side = 'sell' if opposite_side == 'SHORT' else 'buy'
                         opposite_entry_fees = open_lot_entry_fees(broker, symbol, opposite_open_side)
                         opposite_net = flip_close_net_pnl(
                             opposite_upnl, opposite_entry_fees, opposite_notional,
                             broker=broker, symbol=symbol, client=client,
+                            price_pnl=opposite_price_pnl,
+                            settled_funding=position_funding_pnl(broker, symbol, opposite_open_ms) if opposite_open_ms else 0.0,
                         )
                         request_payload['oppositeNetPnl'] = opposite_net
                         cross_enabled = bool(cross_cell)
                         keep_opposite = bool(
                             cross_enabled
-                            and should_keep_opposite_on_cross(opposite_net.get('netPnl'))
+                            and flip_close_should_keep(opposite_net.get('finalPnl'))
                         )
                         if keep_opposite:
                             # Hedge + net-loss opposite: keep both legs, open target (Bybit parity).
@@ -3217,6 +3340,10 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                                 'exitFeeEst': opposite_net.get('exitFeeEst'),
                                 'decisionPnl': opposite_net.get('decisionPnl'),
                                 'netPnl': opposite_net.get('netPnl'),
+                                'finalPnl': opposite_net.get('finalPnl'),
+                                'pricePnl': opposite_net.get('pricePnl'),
+                                'fundingTotal': opposite_net.get('fundingTotal'),
+                                'settledFunding': opposite_net.get('settledFunding'),
                                 'notional': opposite_notional,
                                 'reason': 'cross_net_loss',
                             }
@@ -3237,6 +3364,10 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                                 'exitFeeEst': opposite_net.get('exitFeeEst'),
                                 'decisionPnl': opposite_net.get('decisionPnl'),
                                 'netPnl': opposite_net.get('netPnl'),
+                                'finalPnl': opposite_net.get('finalPnl'),
+                                'pricePnl': opposite_net.get('pricePnl'),
+                                'fundingTotal': opposite_net.get('fundingTotal'),
+                                'settledFunding': opposite_net.get('settledFunding'),
                                 'notional': opposite_notional,
                             }
                             request_payload['hedgeCloseUsesReduceOnly'] = False

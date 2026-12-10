@@ -45,7 +45,7 @@ from execution import (
     risk_sync_target_isolated,
     risk_sync_window_pct,
 )
-from analytics import analytics_overview, init_analytics_db, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income
+from analytics import analytics_overview, init_analytics_db, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income, sync_funding_income
 from settings import (
     ALOR_API_BASE_URL,
     ALOR_CONFIG_PATH,
@@ -242,6 +242,10 @@ SETTINGS_FIELDS = [
     {'key': 'SCHWAB_CONFIG_PATH', 'label': 'Schwab config JSON path', 'section': 'schwab', 'type': 'path'},
     {'key': 'TELEGRAM_BOT_TOKEN', 'label': 'Telegram bot token', 'section': 'telegram', 'type': 'password'},
     {'key': 'TELEGRAM_CHAT_ID', 'label': 'Telegram chat ID', 'section': 'telegram', 'type': 'text'},
+    {'key': 'FLIP_CLOSE_ONLY_PROFITABLE', 'label': 'закрывать только прибыльные по итоговому PnL', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Гейт keep/close на flip (Bybit+BingX): закрывать только если итоговый PnL ≥ 0; выкл → закрывать всегда. Итоговый PnL = цена − комиссии ± фандинг (см. флаги ниже).'},
+    {'key': 'FLIP_CLOSE_COUNT_FEES', 'label': 'учитывать комиссии (entry+exit) в итоговом PnL', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Вычитать комиссии открытия и закрытия из итогового PnL гейта.'},
+    {'key': 'FLIP_CLOSE_COUNT_FUNDING_PROFIT', 'label': 'учитывать прибыль по фандингу', 'section': 'common', 'type': 'bool', 'default': 'false', 'help': 'Положительный фандинг добавляет к итоговому PnL. Выкл (дефолт) = фандинг-прибыль «экстра», в PnL не входит.'},
+    {'key': 'FLIP_CLOSE_COUNT_FUNDING_LOSS', 'label': 'учитывать убыток по фандингу', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Отрицательный фандинг уменьшает итоговый PnL: закрытие в минус по фандингу → keep.'},
 ]
 SETTINGS_FIELD_MAP = {field['key']: field for field in SETTINGS_FIELDS}
 ENV_KEYS_ORDER = [field['key'] for field in SETTINGS_FIELDS]
@@ -1423,6 +1427,11 @@ def _render_settings_page(saved: bool = False, error: str = '', message: str = '
         <div class='section'>
           <h3>Paths</h3>
           {section_fields('paths')}
+        </div>
+        <div class='section'>
+          <h3>Close / flip PnL</h3>
+          {section_fields('common')}
+          <div class='help'>Итоговый PnL = цена − [комиссии entry+exit, если вкл] ± [фандинг: прибыль — если вкл, убыток — если вкл]. Гейт: «только прибыльные» → close при finalPnl ≥ 0, иначе keep; выкл → закрывать всегда. Bybit + BingX.</div>
         </div>
         <div class='section'>
           {broker_header('bybit')}
@@ -4632,6 +4641,47 @@ def _bingx_risk_sync_once() -> None:
             available = max(0.0, available - amount)
 
 
+_FUNDING_SYNC_INTERVAL_SECONDS = 60
+_FUNDING_LOOKBACK_DAYS = 30
+
+
+def _funding_sync_once(broker: str) -> None:
+    """Sync settled funding for symbols with OPEN positions (background only).
+
+    Funding settlements appear 15-60s after each window (gas 4h, SP500/AMD 8h);
+    60s polling picks them up. The flip-close path reads the local store only.
+    """
+    broker_l = str(broker or '').strip().lower()
+    section = (METRICS_CACHE.get('data') or {}).get(broker_l) or {}
+    symbols: List[str] = []
+    for sym, payload in (section.get('symbols') or {}).items():
+        try:
+            qty = float(payload.get('qty'))
+        except (TypeError, ValueError):
+            continue
+        if qty:
+            symbols.append(str(sym))
+    if not symbols:
+        return
+    since_ms = int((time.time() - _FUNDING_LOOKBACK_DAYS * 86400) * 1000)
+    for sym in symbols:
+        try:
+            sync_funding_income(broker_l, sym, since_ms)
+        except Exception:
+            pass
+
+
+def _funding_sync_loop_for(broker: str) -> None:
+    """Per-broker funding poll — independent cadence per broker."""
+    while True:
+        t0 = time.time()
+        try:
+            _funding_sync_once(broker)
+        except Exception:
+            print(f'[{broker}-funding-sync] {traceback.format_exc()}', flush=True)
+        time.sleep(max(1.0, _FUNDING_SYNC_INTERVAL_SECONDS - (time.time() - t0)))
+
+
 def _bingx_risk_sync_loop() -> None:
     """Periodic risk check for BingX — own interval, cycle+sleep ≈ interval."""
     from settings import env_bool_per_broker, env_int_per_broker
@@ -7242,6 +7292,8 @@ def main():
     threading.Thread(target=_trade_sync_loop, args=('alor',), daemon=True, name='trade-sync-alor').start()
     threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()
+    threading.Thread(target=_funding_sync_loop_for, args=('bingx',), daemon=True, name='funding-sync-bingx').start()
+    threading.Thread(target=_funding_sync_loop_for, args=('bybit',), daemon=True, name='funding-sync-bybit').start()
     build = _build_summary()
     append_journal({
         'time': _utcnow_iso(),

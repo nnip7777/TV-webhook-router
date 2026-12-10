@@ -844,11 +844,11 @@ class FlipFakeBingXBroker:
             'symbol': 'TESTUSDT',
             'positionSide': 'LONG',
             'positionAmt': '2',
-            'positionValue': '200',
-            'markPrice': '100',
+            'positionValue': '220',
+            'markPrice': '110',
             'entryPrice': '100',
             'avgPrice': '100',
-            'unrealizedProfit': '5.0',
+            'unrealizedProfit': '20.0',
             'available': '2',
         }]}
 
@@ -902,13 +902,16 @@ class ExecuteBingXFlipSkipTest(unittest.TestCase):
     def setUp(self):
         self._orig = {}
         for name in ('BingXBroker', 'bars_since_last_fill', 'sync_exchange_fills',
-                     'open_lot_entry_fees', 'fetch_taker_fee_rate_pct', '_bingx_fetch_actual_fills'):
+                     'open_lot_entry_fees', 'fetch_taker_fee_rate_pct', '_bingx_fetch_actual_fills',
+                     'position_funding_pnl'):
             self._orig[name] = getattr(execution, name)
         execution.BingXBroker = FlipFakeBingXBroker
         execution.sync_exchange_fills = lambda *a, **k: {}
         execution.open_lot_entry_fees = lambda *a, **k: 0.0
         execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
         execution._bingx_fetch_actual_fills = lambda *a, **k: {'fills': []}
+        # No exchange funding fetch in unit tests (would hit live API + prod DB).
+        execution.position_funding_pnl = lambda *a, **k: 0.0
         FlipFakeBingXBroker.instances = []
         FlipFakeBingXBroker.get_positions_failures_left = 0
 
@@ -1127,11 +1130,12 @@ class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
     def setUp(self):
         self._orig = {}
         for name in ('BybitBroker', 'bars_since_last_fill', 'sync_exchange_fills',
-                     'fetch_taker_fee_rate_pct'):
+                     'fetch_taker_fee_rate_pct', 'position_funding_pnl'):
             self._orig[name] = getattr(execution, name)
         execution.BybitBroker = FakeBybitBroker
         execution.sync_exchange_fills = lambda *a, **k: {}
         execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
+        execution.position_funding_pnl = lambda *a, **k: 0.0
         FakeBybitBroker.last_qty = None
         FakeBybitBroker.last_qty_kind = None
 
