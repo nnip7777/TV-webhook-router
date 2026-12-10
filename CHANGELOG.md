@@ -1,3 +1,6 @@
+## 2026.11.21-031
+- **risk-sync reduce clamp к `maxMarginReduction`:** periodic `_bingx_risk_sync_once` больше не запрашивает у биржи снятие маржи сверх лимита позиции — раньше целевое снятие (например 3.45 USDT у AMD) превышало `maxMarginReduction` биржи и каждые 5с сыпалась ошибка `101253 Adjustable margin is insufficient` (676 записей в журнале). Теперь `reduce_amt = min(расчёт, maxMarginReduction)`; лимит 0 → skip `max_margin_reduction`.
+
 ## 2026.11.21-030
 - **Счётчик smart-inc считает только сделки WHR:** ручные сделки из UI биржи (импорт `exchange-sync:*`) больше **не сбивают ритм** — не сбрасывают бар-счётчик и не триггерят same-bar skip. `bars_since_last_fill`/`hours_since_last_fill` игнорируют exchange-sync филлы; считаются только WHR-сигналы (сигнальные филлы). Новая позиция на flip по-прежнему `qty ячейки × bars с последней WHR-сделки` (с restart-окном и капом). 182 tests OK.
 

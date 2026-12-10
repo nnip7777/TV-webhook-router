@@ -4583,6 +4583,19 @@ def _bingx_risk_sync_once() -> None:
             if reduce_amt <= 1e-8:
                 _bingx_skip('already_at_floor')
                 continue
+            # BingX caps how much can be pulled out of an isolated position:
+            # asking for more → 101253 «Adjustable margin is insufficient»
+            # every cycle (AMD Dec-10 spam). Clamp to the exchange's own limit.
+            max_red_raw = row.get('maxMarginReduction')
+            try:
+                max_red = abs(float(max_red_raw)) if max_red_raw not in (None, '') else None
+            except (TypeError, ValueError):
+                max_red = None
+            if max_red is not None:
+                reduce_amt = min(reduce_amt, max_red)
+            if reduce_amt <= 1e-8:
+                _bingx_skip('max_margin_reduction')
+                continue
             amount = reduce_amt
             direction = 2
             op_label = 'reduce'
