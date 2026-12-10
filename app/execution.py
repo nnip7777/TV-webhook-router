@@ -250,8 +250,9 @@ def flip_close_net_pnl(
 ) -> Dict[str, Any]:
     """PnL components for keep/close on flip.
 
-    decisionPnl = upnl − exit taker fee  — used for keep vs close (entry fees are sunk).
-    netPnl = upnl − entry fees − exit fee — full trade view for journal only.
+    netPnl = upnl − entry fees − exit fee — KEEP/CLOSE gate: never close into
+    a loss (user rule: all commissions count, even already-paid entry fees).
+    decisionPnl = upnl − exit fee — journal context only.
     Exit rate: live exchange taker fee, fallback Settings FLIP_FEE_RATE_PCT.
     Unknown/invalid upnl → decisionPnl=None (fails toward close, never keep).
     """
@@ -289,15 +290,15 @@ def flip_close_net_pnl(
     }
 
 
-def should_keep_opposite_on_cross(decision_pnl) -> bool:
-    """True when closing now would be net-loss after exit fee → keep under hedge.
+def should_keep_opposite_on_cross(net_pnl) -> bool:
+    """True when closing now would realize a net loss → keep under hedge.
 
-    decision_pnl = flip_close_net_pnl()['decisionPnl'] = upnl − exit_fee.
-    Entry fees are sunk and must not force keep on an otherwise profitable leg.
-    Profit or flat (0) → close→open. Unknown/invalid fails toward close→open.
+    net_pnl = flip_close_net_pnl()['netPnl'] = upnl − entry fees − exit fee.
+    User rule: ALL commissions count (even already-paid entry fees) — never
+    close into a loss. Unknown/invalid netPnl fails toward close→open.
     """
     try:
-        return float(decision_pnl or 0) < 0
+        return float(net_pnl or 0) < 0
     except (TypeError, ValueError):
         return False
 
@@ -1432,7 +1433,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 keep_opposite = bool(
                     target_mode_close_then_open
                     and cross_enabled
-                    and should_keep_opposite_on_cross(opposite_net.get('decisionPnl'))
+                    and should_keep_opposite_on_cross(opposite_net.get('netPnl'))
                 )
 
                 def _mode_already_ok(resp: Any) -> bool:
@@ -3151,7 +3152,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         cross_enabled = bool(cross_cell)
                         keep_opposite = bool(
                             cross_enabled
-                            and should_keep_opposite_on_cross(opposite_net.get('decisionPnl'))
+                            and should_keep_opposite_on_cross(opposite_net.get('netPnl'))
                         )
                         if keep_opposite:
                             # Hedge + net-loss opposite: keep both legs, open target (Bybit parity).

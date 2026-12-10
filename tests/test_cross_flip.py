@@ -130,20 +130,30 @@ class FlipCloseNetPnlTest(unittest.TestCase):
         self.assertIsNone(net['netPnl'])
         self.assertIsNone(net['decisionPnl'])
         self.assertTrue(net['upnlUnknown'])
-        self.assertFalse(should_keep_opposite_on_cross(net['decisionPnl']))
+        self.assertFalse(should_keep_opposite_on_cross(net['netPnl']))
 
     def test_unknown_upnl_with_exit_fee_closes(self):
-        # Unknown upnl must not become 0.0 → decisionPnl=−exit_fee → keep.
+        # Unknown upnl must not become 0.0 → netPnl=−exit → keep would be wrong;
+        # unknown fails toward close (netPnl None → helper False).
         net = flip_close_net_pnl(None, 0, 100.0, fee_rate_pct=0.2, fee_source='test')
         self.assertTrue(net['upnlUnknown'])
-        self.assertIsNone(net['decisionPnl'])
-        self.assertFalse(should_keep_opposite_on_cross(net['decisionPnl']))
+        self.assertIsNone(net['netPnl'])
+        self.assertFalse(should_keep_opposite_on_cross(net['netPnl']))
 
     def test_zero_upnl_is_known(self):
         net = flip_close_net_pnl(0.0, 0, 100.0, fee_rate_pct=0.2, fee_source='test')
         self.assertFalse(net['upnlUnknown'])
         self.assertAlmostEqual(net['decisionPnl'], -0.2, places=9)
-        self.assertTrue(should_keep_opposite_on_cross(net['decisionPnl']))
+        self.assertTrue(should_keep_opposite_on_cross(net['netPnl']))
+
+    def test_net_gate_keeps_when_entry_fees_tip_to_loss(self):
+        # SP500 2026-12-10T00:22Z: upnl +0.024, entry 0.0149, exit ≈0.0149.
+        # decisionPnl (+0.009) would close; netPnl (−0.006) must KEEP —
+        # user rule: all commissions count, never close into a loss.
+        net = flip_close_net_pnl(0.024, 0.014912, 29.84759, fee_rate_pct=0.05, fee_source='test')
+        self.assertGreater(net['decisionPnl'], 0.0)
+        self.assertLess(net['netPnl'], 0.0)
+        self.assertTrue(should_keep_opposite_on_cross(net['netPnl']))
 
 
 class BingxCrossSymbolsTest(unittest.TestCase):

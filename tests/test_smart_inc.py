@@ -636,12 +636,25 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
         self.assertEqual(FakeBingXBroker.last_prepared_qty, 75)
 
     def test_restart_window_uses_base_qty(self):
-        execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 40.0
-        import asyncio
-        result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
-        self.assertEqual(result['request']['smartInc']['multiplier'], 1)
+        # Pin env — user's .env may set BINGX_SMART_INC_RESTART_HOURS to any value.
+        saved = {k: os.environ.get(k) for k in (
+            'BINGX_SMART_INC_RESTART_HOURS', 'BINGX_SMART_INC_MAX_MULTIPLIER')}
+        os.environ['BINGX_SMART_INC_RESTART_HOURS'] = '36'
+        os.environ['BINGX_SMART_INC_MAX_MULTIPLIER'] = '80'
+        try:
+            execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 40.0
+            import asyncio
+            result = asyncio.run(execution._execute_bingx(self._payload(), self._destination()))
+            self.assertEqual(result['request']['smartInc']['multiplier'], 1)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_cap_from_settings_applied(self):
+        saved = os.environ.get('BINGX_SMART_INC_MAX_MULTIPLIER')
         os.environ['BINGX_SMART_INC_MAX_MULTIPLIER'] = '3'
         try:
             execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 20.0
@@ -650,7 +663,10 @@ class ExecuteBingXSmartIncTest(unittest.TestCase):
             self.assertEqual(result['request']['smartInc']['multiplier'], 3)
             self.assertEqual(FakeBingXBroker.last_prepared_qty, 225)
         finally:
-            os.environ.pop('BINGX_SMART_INC_MAX_MULTIPLIER', None)
+            if saved is None:
+                os.environ.pop('BINGX_SMART_INC_MAX_MULTIPLIER', None)
+            else:
+                os.environ['BINGX_SMART_INC_MAX_MULTIPLIER'] = saved
 
     def test_flag_off_leaves_quantity_untouched(self):
         execution.bars_since_last_fill = lambda b, s, tf, signal_time=None: 10.0
