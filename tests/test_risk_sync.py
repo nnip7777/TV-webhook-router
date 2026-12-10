@@ -23,6 +23,7 @@ from execution import (  # noqa: E402
     risk_sync_default_pct,
     risk_sync_should_adjust,
     risk_sync_should_reduce,
+    risk_sync_sleep_seconds,
     risk_sync_target_isolated,
 )
 
@@ -439,6 +440,23 @@ class BingXPreparedNotionalTest(unittest.TestCase):
         from execution import _bingx_target_isolated_for_notional
         buggy = 3.391 * (23.598 + 500)
         self.assertAlmostEqual(_bingx_target_isolated_for_notional(buggy, 15.0), 35.51041636, places=6)
+
+
+class RiskSyncSleepTest(unittest.TestCase):
+    """Cycle+sleep must approximate the configured interval (old code floored at 10s)."""
+
+    def test_subtracts_cycle_elapsed(self):
+        self.assertAlmostEqual(risk_sync_sleep_seconds(5, 1.5), 3.5)
+        self.assertAlmostEqual(risk_sync_sleep_seconds(90, 10), 80.0)
+
+    def test_floor_one_when_cycle_overruns_interval(self):
+        self.assertEqual(risk_sync_sleep_seconds(5, 7), 1.0)
+
+    def test_interval_floor_and_bad_input(self):
+        self.assertEqual(risk_sync_sleep_seconds(0, 0), 1.0)
+        self.assertEqual(risk_sync_sleep_seconds(-3, 0), 1.0)
+        self.assertEqual(risk_sync_sleep_seconds(None, 0), 90.0)
+        self.assertEqual(risk_sync_sleep_seconds('x', 'y'), 90.0)
 
 
 if __name__ == '__main__':

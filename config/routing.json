@@ -246,7 +246,7 @@
         }
       ],
       "uiCreatedAt": "2026-11-02T12:52:17.594310Z",
-      "uiUpdatedAt": "2026-12-08T12:03:26.799204Z"
+      "uiUpdatedAt": "2026-12-09T15:05:39.024624Z"
     },
     {
       "id": "ui-ff1",
@@ -373,23 +373,125 @@
               }
             }
           },
-          "riskPct": 15.0,
+          "riskPct": 7.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
-          "tStep": 1.5,
+          "tStep": 1.0,
           "tal": 2.0,
           "w_tal": 3.0,
           "Wind_tal": 3.0,
           "smartIncTf": 60,
-          "qty": 10,
+          "qty": 30,
           "qtyKind": "contracts",
           "sideMode": "sign"
         }
       ],
       "uiCreatedAt": "2026-12-07T04:20:09.852287Z",
-      "uiUpdatedAt": "2026-12-08T14:55:57.131945Z"
+      "uiUpdatedAt": "2026-12-10T05:01:52.747991Z"
+    },
+    {
+      "id": "ui-amdususdt-p",
+      "name": "UI mapping for AMDUSUSDT.P",
+      "enabled": true,
+      "uiManaged": true,
+      "match": {
+        "sourceTicker": [
+          "AMDUSUSDT.P"
+        ],
+        "side": "*",
+        "source": [
+          "TV"
+        ]
+      },
+      "destinations": [
+        {
+          "account": "swap",
+          "category": "swap",
+          "executionMode": "maker",
+          "qtyMode": "fixed",
+          "positionSide": "BOTH",
+          "testnet": false,
+          "broker": "bingx",
+          "symbol": "NCSKAMD2USD-USDT",
+          "limits": {
+            "minQty": 0.00468,
+            "minUsdt": 2,
+            "qtyStep": "0.00001",
+            "priceStep": 0.01,
+            "quantityPrecision": 5,
+            "pricePrecision": 2,
+            "raw": {
+              "symbol": {
+                "contractId": "102497",
+                "symbol": "NCSKAMD2USD-USDT",
+                "size": "0.00001",
+                "quantityPrecision": 5,
+                "pricePrecision": 2,
+                "feeRate": 0.0005,
+                "makerFeeRate": 0.0002,
+                "takerFeeRate": 0.0005,
+                "tradeMinLimit": 0,
+                "tradeMinQuantity": 0.00468,
+                "tradeMinUSDT": 2,
+                "currency": "USDT",
+                "asset": "NCSKAMD2USD",
+                "status": 1,
+                "apiStateOpen": "true",
+                "apiStateClose": "true",
+                "ensureTrigger": false,
+                "triggerFeeRate": "0.00200000",
+                "brokerState": false,
+                "launchTime": 1777454100000,
+                "maintainTime": 0,
+                "offTime": 0,
+                "displayName": "AMDUS-USDT"
+              },
+              "contract": {
+                "contractId": "102497",
+                "symbol": "NCSKAMD2USD-USDT",
+                "size": "0.00001",
+                "quantityPrecision": 5,
+                "pricePrecision": 2,
+                "feeRate": 0.0005,
+                "makerFeeRate": 0.0002,
+                "takerFeeRate": 0.0005,
+                "tradeMinLimit": 0,
+                "tradeMinQuantity": 0.00468,
+                "tradeMinUSDT": 2,
+                "currency": "USDT",
+                "asset": "NCSKAMD2USD",
+                "status": 1,
+                "apiStateOpen": "true",
+                "apiStateClose": "true",
+                "ensureTrigger": false,
+                "triggerFeeRate": "0.00200000",
+                "brokerState": false,
+                "launchTime": 1777454100000,
+                "maintainTime": 0,
+                "offTime": 0,
+                "displayName": "AMDUS-USDT"
+              }
+            }
+          },
+          "riskPct": 8.0,
+          "marginType": "ISOLATED",
+          "cross": true,
+          "limit": 2000.0,
+          "smartInc": true,
+          "tStep": 1.0,
+          "tal": 2.0,
+          "w_tal": 3.0,
+          "Wind_tal": 3.0,
+          "smartIncTf": 60,
+          "qty": 30,
+          "qtyKind": "contracts",
+          "sideMode": "sign"
+        }
+      ],
+      "uiCreatedAt": "2026-12-09T13:41:45.693009Z",
+      "uiUpdatedAt": "2026-12-10T05:02:50.516557Z"
     }
   ],
   "brokers": {

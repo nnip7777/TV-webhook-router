@@ -41,6 +41,7 @@ from execution import (
     risk_sync_reduce_ratio,
     risk_sync_should_adjust,
     risk_sync_should_reduce,
+    risk_sync_sleep_seconds,
     risk_sync_target_isolated,
     risk_sync_window_pct,
 )
@@ -219,14 +220,14 @@ SETTINGS_FIELDS = [
     {'key': 'BINGX_SMART_INC_MAX_MULTIPLIER', 'label': 'smart-inc max multiplier (BingX)', 'section': 'bingx', 'type': 'int', 'default': '36', 'help': 'Потолок множителя smart-inc для BingX: qty ячейки × бары ТФ. 0 в тот же бар → skip/avg-tol. Только BingX; Bybit — в своей секции.'},
     {'key': 'BINGX_SMART_INC_RESTART_HOURS', 'label': 'smart-inc restart bars (BingX)', 'section': 'bingx', 'type': 'int', 'default': '36', 'help': 'Простой в барах ТФ ячейки BingX, после ×1. Только BingX.'},
     {'key': 'BINGX_RISK_SYNC_ENABLED', 'label': 'risk-sync (BingX)', 'section': 'bingx', 'type': 'bool', 'default': 'true', 'help': 'Подстраивать риск открытых позиций BingX: ≥target×1.3 → add, ≤target×0.7 → reduce. Только BingX.'},
-    {'key': 'BINGX_RISK_SYNC_INTERVAL_SECONDS', 'label': 'risk-sync интервал, сек (BingX)', 'section': 'bingx', 'type': 'int', 'default': '90', 'help': 'Как часто проверять риск BingX. Мин 10, без рестарта. Только BingX.'},
+    {'key': 'BINGX_RISK_SYNC_INTERVAL_SECONDS', 'label': 'risk-sync интервал, сек (BingX)', 'section': 'bingx', 'type': 'int', 'default': '90', 'help': 'Как часто проверять риск BingX (период полного цикла). Мин 1, без рестарта. Только BingX.'},
     {'key': 'BINGX_RISK_SYNC_DEFAULT_PCT', 'label': 'default risk % без riskPct (BingX)', 'section': 'bingx', 'type': 'float', 'default': '12', 'help': 'Цель риска для позиций BingX без riskPct в ячейке. 0 = только ячейки с riskPct. Только BingX.'},
     {'key': 'BINGX_RISK_SYNC_WINDOW_PCT', 'label': 'risk-sync окно ±% (BingX)', 'section': 'bingx', 'type': 'float', 'default': '30', 'help': 'Живое окно вокруг цели: add при risk ≥ target×(1+окно/100), reduce при risk ≤ target×(1−окно/100). 30 → ≥26% / ≤14% при цели 20%. Применяется без рестарта. Только BingX.'},
     {'key': 'BINGX_FLIP_FEE_RATE_PCT', 'label': 'flip close fee rate % fallback (BingX)', 'section': 'bingx', 'type': 'float', 'default': '0.05', 'help': 'Fallback taker-ставки закрытия в % от notional, если API биржи недоступно. WHR берёт takerFeeRate с биржи: при старте сервера + раз в 24ч (data/fee_rates.json). Только BingX.'},
     {'key': 'BYBIT_SMART_INC_MAX_MULTIPLIER', 'label': 'smart-inc max multiplier (Bybit)', 'section': 'bybit', 'type': 'int', 'default': '36', 'help': 'Потолок множителя smart-inc для Bybit. Только Bybit; BingX — в своей секции.'},
     {'key': 'BYBIT_SMART_INC_RESTART_HOURS', 'label': 'smart-inc restart bars (Bybit)', 'section': 'bybit', 'type': 'int', 'default': '36', 'help': 'Простой в барах ТФ ячейки Bybit, после ×1. Только Bybit.'},
     {'key': 'BYBIT_RISK_SYNC_ENABLED', 'label': 'risk-sync (Bybit)', 'section': 'bybit', 'type': 'bool', 'default': 'true', 'help': 'Подстраивать риск открытых позиций Bybit: ≥target×1.3 → add, ≤target×0.7 → reduce. Только Bybit.'},
-    {'key': 'BYBIT_RISK_SYNC_INTERVAL_SECONDS', 'label': 'risk-sync интервал, сек (Bybit)', 'section': 'bybit', 'type': 'int', 'default': '90', 'help': 'Как часто проверять риск Bybit. Мин 10, без рестарта. Только Bybit.'},
+    {'key': 'BYBIT_RISK_SYNC_INTERVAL_SECONDS', 'label': 'risk-sync интервал, сек (Bybit)', 'section': 'bybit', 'type': 'int', 'default': '90', 'help': 'Как часто проверять риск Bybit (период полного цикла). Мин 1, без рестарта. Только Bybit.'},
     {'key': 'BYBIT_RISK_SYNC_DEFAULT_PCT', 'label': 'default risk % без riskPct (Bybit)', 'section': 'bybit', 'type': 'float', 'default': '12', 'help': 'Цель риска для позиций Bybit без riskPct в ячейке. 0 = только ячейки с riskPct. Только Bybit.'},
     {'key': 'BYBIT_RISK_SYNC_WINDOW_PCT', 'label': 'risk-sync окно ±% (Bybit)', 'section': 'bybit', 'type': 'float', 'default': '30', 'help': 'Живое окно вокруг цели: add при risk ≥ target×(1+окно/100), reduce при risk ≤ target×(1−окно/100). 30 → ≥26% / ≤14% при цели 20%. Применяется без рестарта. Только Bybit.'},
     {'key': 'BYBIT_FLIP_FEE_RATE_PCT', 'label': 'flip close fee rate % fallback (Bybit)', 'section': 'bybit', 'type': 'float', 'default': '0.05', 'help': 'Fallback taker-ставки закрытия в % от notional, если API биржи недоступно. WHR берёт takerFeeRate с биржи: при старте сервера + раз в 24ч (data/fee_rates.json). Только Bybit.'},
@@ -4592,22 +4593,31 @@ def _bingx_risk_sync_once() -> None:
 
 
 def _bingx_risk_sync_loop() -> None:
-    """Periodic risk check for BingX + Bybit (per-broker enable/interval)."""
+    """Periodic risk check for BingX — own interval, cycle+sleep ≈ interval."""
     from settings import env_bool_per_broker, env_int_per_broker
     while True:
+        t0 = time.time()
         try:
             if env_bool_per_broker('RISK_SYNC_ENABLED', 'bingx', True):
                 _bingx_risk_sync_once()
         except Exception:
             print(f'[bingx-risk-sync] {traceback.format_exc()}', flush=True)
+        iv = env_int_per_broker('RISK_SYNC_INTERVAL_SECONDS', 'bingx', 90)
+        time.sleep(risk_sync_sleep_seconds(iv, time.time() - t0))
+
+
+def _bybit_risk_sync_loop() -> None:
+    """Periodic risk check for Bybit — own interval, cycle+sleep ≈ interval."""
+    from settings import env_bool_per_broker, env_int_per_broker
+    while True:
+        t0 = time.time()
         try:
             if env_bool_per_broker('RISK_SYNC_ENABLED', 'bybit', True):
                 _bybit_risk_sync_once()
         except Exception:
             print(f'[bybit-risk-sync] {traceback.format_exc()}', flush=True)
-        iv_b = env_int_per_broker('RISK_SYNC_INTERVAL_SECONDS', 'bingx', 90)
-        iv_y = env_int_per_broker('RISK_SYNC_INTERVAL_SECONDS', 'bybit', 90)
-        time.sleep(max(10, min(iv_b, iv_y)))
+        iv = env_int_per_broker('RISK_SYNC_INTERVAL_SECONDS', 'bybit', 90)
+        time.sleep(risk_sync_sleep_seconds(iv, time.time() - t0))
 
 
 async def _alor_get_access_token(refresh_token: str) -> str:
@@ -7139,7 +7149,8 @@ def main():
         threading.Thread(target=_webhook_worker_loop, name=f'webhook-worker-{idx+1}', daemon=True).start()
     threading.Thread(target=_metrics_sync_loop, name='broker-metrics-sync', daemon=True).start()
     threading.Thread(target=_trade_sync_loop, name='broker-trade-sync', daemon=True).start()
-    threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx-bybit', daemon=True).start()
+    threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
+    threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()
     build = _build_summary()
     append_journal({
         'time': _utcnow_iso(),

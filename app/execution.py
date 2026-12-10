@@ -627,6 +627,24 @@ def risk_sync_action(current_risk_pct: float, target_pct: float, broker: str = '
     return None
 
 
+def risk_sync_sleep_seconds(interval_sec: Any, cycle_elapsed: float = 0.0) -> float:
+    """Sleep so one full risk-sync cycle ≈ interval (floor 1s).
+
+    Replaces the old max(10, interval) clamp that ignored user intervals < 10s
+    (e.g. 5s) — during the 2026-12-09 SP500 flash crash the next check came
+    only after the liquidation. elapsed is subtracted so cycle+sleep ≈ interval.
+    """
+    try:
+        iv = max(1.0, float(interval_sec))
+    except (TypeError, ValueError):
+        iv = 90.0
+    try:
+        elapsed = max(0.0, float(cycle_elapsed))
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    return max(1.0, iv - elapsed)
+
+
 def risk_sync_target_isolated(current_risk_rate: float, current_isolated: float, notional: float, target_pct: float) -> float:
     """Isolated margin so terminal riskRate == target_pct% (maintenance conserved).
 
