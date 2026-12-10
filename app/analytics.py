@@ -1125,9 +1125,12 @@ def record_execution_analytics(decision: Dict[str, Any]) -> None:
             _ensure_counter_keys(conn)
             signal_id = _signal_id(decision)
             _upsert_signal(conn, signal_id, decision)
+            # Split webhook jobs share one signal_id; destIndexBase keeps
+            # execution ids unique per destination (avoid cross-broker clobber).
+            dest_base = int(decision.get('destIndexBase') or 0)
             for idx, destination in enumerate(destinations):
-                execution_id = _execution_id(signal_id, idx)
-                _upsert_execution(conn, signal_id, execution_id, idx, decision, destination)
+                execution_id = _execution_id(signal_id, dest_base + idx)
+                _upsert_execution(conn, signal_id, execution_id, dest_base + idx, decision, destination)
                 orders, fills = _extract_orders_and_fills(signal_id, execution_id, destination)
                 for order in orders:
                     _upsert_order(conn, order)

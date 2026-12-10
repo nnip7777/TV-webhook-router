@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 import math
+import threading
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_UP
@@ -81,6 +82,7 @@ def smart_inc_multiplier(bars: float | None, broker: str = 'bingx') -> int:
 # Refresh at most once per day — commissions do not change on every flip.
 _FEE_RATE_CACHE: Dict[str, Dict[str, Any]] = {}
 _FEE_RATE_TTL_SEC = 24 * 60 * 60.0  # 24h
+_FEE_LOCK = threading.Lock()  # per-broker workers may fetch/save concurrently
 FEE_RATE_PATH = Path(__file__).resolve().parents[1] / 'data' / 'fee_rates.json'
 
 
@@ -156,7 +158,9 @@ def fetch_taker_fee_rate_pct(broker: str, symbol: str = '', client: Any = None) 
         return flip_close_fee_rate_pct(broker), 'settings'
     cache_key = f'{broker}:{str(symbol or "").upper()}' if broker == 'bybit' else broker
     if not _FEE_RATE_CACHE:
-        _fee_rate_load_file()
+        with _FEE_LOCK:
+            if not _FEE_RATE_CACHE:
+                _fee_rate_load_file()
     now = time.time()
     hit = _FEE_RATE_CACHE.get(cache_key)
     if hit and (now - float(hit.get('at') or 0)) < _FEE_RATE_TTL_SEC:
@@ -176,13 +180,14 @@ def fetch_taker_fee_rate_pct(broker: str, symbol: str = '', client: Any = None) 
         rate_pct = None
 
     if rate_pct is not None and rate_pct >= 0:
-        _FEE_RATE_CACHE[cache_key] = {
-            'rate_pct': rate_pct,
-            'source': 'exchange',
-            'at': now,
-            'symbol': str(symbol or ''),
-        }
-        _fee_rate_save_file()
+        with _FEE_LOCK:
+            _FEE_RATE_CACHE[cache_key] = {
+                'rate_pct': rate_pct,
+                'source': 'exchange',
+                'at': now,
+                'symbol': str(symbol or ''),
+            }
+            _fee_rate_save_file()
         return rate_pct, 'exchange'
 
     # API failed: use last known value if any (even slightly stale), else settings.
@@ -199,11 +204,12 @@ def refresh_taker_fee_rates(symbols: Any = None) -> Dict[str, Any]:
     restart. Persists to data/fee_rates.json. symbols: optional iterable of
     Bybit symbols (BingX is account-wide). Returns {broker: {rate_pct, source}}.
     """
-    _FEE_RATE_CACHE.clear()
-    _fee_rate_load_file()
-    # Drop 'at' so the next fetch is forced even if file was just loaded.
-    for key in list(_FEE_RATE_CACHE.keys()):
-        _FEE_RATE_CACHE[key]['at'] = 0.0
+    with _FEE_LOCK:
+        _FEE_RATE_CACHE.clear()
+        _fee_rate_load_file()
+        # Drop 'at' so the next fetch is forced even if file was just loaded.
+        for key in list(_FEE_RATE_CACHE.keys()):
+            _FEE_RATE_CACHE[key]['at'] = 0.0
 
     results: Dict[str, Any] = {}
     try:

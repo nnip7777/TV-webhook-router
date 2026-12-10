@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import parse_qs
 
 from bingx_adapter import BingXBroker
@@ -86,13 +86,15 @@ METRICS_CACHE: Dict[str, Any] = {
         'schwab': {'summary': {}, 'symbols': {}},
     },
     'updated_at': 0.0,
-    'refreshing': False,
     'new_tickers': [],
 }
+_NEW_TICKERS_LOCK = threading.Lock()
 METRICS_SYNC_INTERVAL_SECONDS = 20
 TRADE_SYNC_INTERVAL_SECONDS = 90
-WEBHOOK_QUEUE: queue.Queue = queue.Queue()
-WEBHOOK_WORKER_COUNT = 1
+# Webhook jobs: one FIFO queue + one worker PER BROKER — same-broker signals run
+# strictly in order, different brokers run in parallel (independent resources).
+_BROKER_QUEUES: Dict[str, queue.Queue] = {}
+_BROKER_QUEUES_LOCK = threading.Lock()
 OBSERVED_SIGNALS_LOCK = threading.Lock()
 LIVE_TICKER_RELOAD_LOCK = threading.Lock()
 ADMIN_SESSIONS: Dict[str, float] = {}
@@ -1650,14 +1652,20 @@ def _compress_old_journals() -> None:
         old.unlink(missing_ok=True)
 
 
+_JOURNAL_LOCK = threading.Lock()
+
+
 def append_journal(entry: Dict[str, Any]) -> None:
-    journal_dir = _journal_dir()
-    journal_dir.mkdir(parents=True, exist_ok=True)
-    _maybe_compress_old_journals()
-    path = _journal_week_file()
-    sanitized = _sanitize_journal_value(entry)
-    with path.open('a') as f:
-        f.write(json.dumps(sanitized, ensure_ascii=False, default=str) + '\n')
+    # Lock: webhook workers + risk/metrics/trade loops append concurrently —
+    # a torn interleaved line would corrupt the JSONL.
+    with _JOURNAL_LOCK:
+        journal_dir = _journal_dir()
+        journal_dir.mkdir(parents=True, exist_ok=True)
+        _maybe_compress_old_journals()
+        path = _journal_week_file()
+        sanitized = _sanitize_journal_value(entry)
+        with path.open('a') as f:
+            f.write(json.dumps(sanitized, ensure_ascii=False, default=str) + '\n')
 
 
 _JOURNAL_COMPRESSED_AT = 0.0
@@ -1694,14 +1702,18 @@ def _rotate_webhook_log_if_needed() -> None:
         pass
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def _append_webhook_log(record: Dict[str, Any]) -> None:
-    try:
-        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_webhook_log_if_needed()
-        with LOG_PATH.open('a') as f:
-            f.write(json.dumps(record, ensure_ascii=False, default=str) + '\n')
-    except Exception:
-        pass
+    with _LOG_LOCK:
+        try:
+            LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_webhook_log_if_needed()
+            with LOG_PATH.open('a') as f:
+                f.write(json.dumps(record, ensure_ascii=False, default=str) + '\n')
+        except Exception:
+            pass
 
 
 # Background single-flight: per-webhook threads must not pile up under bursts.
@@ -3887,7 +3899,14 @@ def _cached_broker_order_states(broker_name: str) -> Dict[str, Dict[str, Any]]:
         return copy.deepcopy(BROKER_ORDER_STATE_CACHE.get(broker_name) or {})
 
 
-def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
+class _SkipMetricsSection(Exception):
+    """Internal: broker not requested in this per-broker metrics refresh."""
+
+
+def _live_broker_metrics(config: Dict[str, Any], brokers: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """Refresh metrics for `brokers` (default: all). Sections are independent —
+    a hanging broker does not delay the others (own thread + own `brokers=[x]`)."""
+    want = set(brokers) if brokers else {'alor', 'bybit', 'bingx', 'finam', 'schwab'}
     metrics: Dict[str, Any] = {
         'alor': {'summary': {}, 'symbols': {}},
         'bybit': {'summary': {}, 'symbols': {}},
@@ -3897,6 +3916,8 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     try:
+        if 'alor' not in want:
+            raise _SkipMetricsSection
         alor_cfg_path = ALOR_CONFIG_PATH
         if alor_cfg_path.exists():
             alor_cfg = json.loads(alor_cfg_path.read_text())
@@ -3926,6 +3947,8 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
                 'currency': 'RUB',
                 'liveStatus': 'live-ok' if rub_cash is not None else 'offline',
             }
+    except _SkipMetricsSection:
+        pass
     except Exception:
         pass
 
@@ -3935,6 +3958,8 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
     schwab_default = config.get('brokers', {}).get('schwab', {}).get('defaultDestination', {})
 
     try:
+        if 'bybit' not in want:
+            raise _SkipMetricsSection
         bybit = BybitBroker(testnet=bool(bybit_default.get('testnet', False)))
         wallet = bybit._request('GET', '/v5/account/wallet-balance', params={'accountType': 'UNIFIED'})
         pos = bybit._request('GET', '/v5/position/list', params={'category': 'linear', 'settleCoin': 'USDT'})
@@ -4010,10 +4035,14 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
                 entry['qtyBoth'] = False
             entry.pop('longSize', None)
             entry.pop('shortSize', None)
+    except _SkipMetricsSection:
+        pass
     except Exception:
         pass
 
     try:
+        if 'bingx' not in want:
+            raise _SkipMetricsSection
         bingx = BingXBroker(testnet=bool(bingx_default.get('testnet', False)))
         balance = bingx.get_balance()
         positions = bingx.get_positions()
@@ -4103,10 +4132,14 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
                 entry['qtyBoth'] = False
             entry.pop('longSize', None)
             entry.pop('shortSize', None)
+    except _SkipMetricsSection:
+        pass
     except Exception:
         pass
 
     try:
+        if 'finam' not in want:
+            raise _SkipMetricsSection
         finam = finam_auth_check_sync()
         account = finam.get('account') or {}
         forts = account.get('portfolio_forts') or {}
@@ -4143,10 +4176,14 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
                     'text': f"ГО {_fmt_num(total_go)} / {_fmt_num(per_unit)} за 1",
                     'qty': qty_live,
                 }
+    except _SkipMetricsSection:
+        pass
     except Exception:
         pass
 
     try:
+        if 'schwab' not in want:
+            raise _SkipMetricsSection
         schwab = SchwabBroker()
         account_hash = schwab.resolve_account_hash('primary')
         resp = schwab.client.get_account(account_hash, fields=[BaseClient.Account.Fields.POSITIONS])
@@ -4209,61 +4246,64 @@ def _live_broker_metrics(config: Dict[str, Any]) -> Dict[str, Any]:
                     'qty': '',
                     'state': 'error' if order_status in FINAL_ORDER_STATUSES else 'neutral',
                 }
+    except _SkipMetricsSection:
+        pass
     except Exception:
         pass
 
     return metrics
 
 
-def _refresh_metrics_background(config: Dict[str, Any]) -> None:
+def _metrics_refresh_one(broker: str) -> None:
+    """Refresh ONE broker's metrics section into the shared cache."""
     try:
-        data = _live_broker_metrics(config)
-        new_tickers = _register_live_position_symbols(data)
-        METRICS_CACHE['data'] = data
+        reload_env()
+        config = load_config()
+        section = _live_broker_metrics(config, brokers=[broker]).get(broker) or {'summary': {}, 'symbols': {}}
+        METRICS_CACHE.setdefault('data', {})[broker] = section
         METRICS_CACHE['updated_at'] = time.time()
-        METRICS_CACHE['new_tickers'] = new_tickers
-    finally:
-        METRICS_CACHE['refreshing'] = False
+        new = _register_live_position_symbols({broker: section})
+        if new:
+            with _NEW_TICKERS_LOCK:
+                METRICS_CACHE['new_tickers'].extend(new)
+    except Exception:
+        print(f'[{broker}-metrics] {traceback.format_exc()}', flush=True)
+
+
+def _metrics_sync_loop_for(broker: str) -> None:
+    """Independent refresh cadence per broker — a hanging broker delays only itself."""
+    while True:
+        t0 = time.time()
+        _metrics_refresh_one(broker)
+        time.sleep(max(1.0, METRICS_SYNC_INTERVAL_SECONDS - (time.time() - t0)))
 
 
 def _get_live_metrics_cached(config: Dict[str, Any], max_age_seconds: int = 15) -> Dict[str, Any]:
-    now = time.time()
-    is_stale = (now - float(METRICS_CACHE.get('updated_at') or 0.0)) > max_age_seconds
-    if is_stale and not METRICS_CACHE.get('refreshing'):
-        METRICS_CACHE['refreshing'] = True
-        threading.Thread(target=_refresh_metrics_background, args=(copy.deepcopy(config),), daemon=True).start()
+    # Dedicated per-broker loops own freshness — no on-demand combined refresh.
     payload = copy.deepcopy(METRICS_CACHE.get('data') or {})
     payload['_meta'] = {
         'updatedAt': METRICS_CACHE.get('updated_at') or 0.0,
         'newTickers': list(METRICS_CACHE.get('new_tickers') or []),
-        'queueDepth': WEBHOOK_QUEUE.qsize(),
+        'queueDepth': _webhook_queue_depth(),
     }
-    METRICS_CACHE['new_tickers'] = []
+    with _NEW_TICKERS_LOCK:
+        METRICS_CACHE['new_tickers'] = []
     return payload
 
 
-def _metrics_sync_loop() -> None:
-    while True:
-        try:
-            reload_env()
-            _refresh_metrics_background(load_config())
-        except Exception:
-            METRICS_CACHE['refreshing'] = False
-        time.sleep(METRICS_SYNC_INTERVAL_SECONDS)
+def _trade_sync_once(broker: str) -> None:
+    try:
+        sync_account_fills(broker)
+    except Exception:
+        pass
 
 
-def _trade_sync_loop() -> None:
-    """Pull Alor/Finam account trades from last sync date into analytics."""
+def _trade_sync_loop(broker: str) -> None:
+    """Pull account trades for ONE broker — independent cadence per broker."""
     while True:
-        try:
-            for broker in ('finam', 'alor'):
-                try:
-                    sync_account_fills(broker)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        time.sleep(TRADE_SYNC_INTERVAL_SECONDS)
+        t0 = time.time()
+        _trade_sync_once(broker)
+        time.sleep(max(1.0, TRADE_SYNC_INTERVAL_SECONDS - (time.time() - t0)))
 
 
 def _bybit_risk_sync_once() -> None:
@@ -5900,7 +5940,11 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             'details': ' | '.join(detail_parts),
         })
 
-    summary_needed = bool(decision.get('error')) or len(destinations) <= 1
+    # Split jobs (subCount>1) keep the old multi-destination journal shape:
+    # per-destination entries only, one route-level summary suppressed.
+    summary_needed = bool(decision.get('error')) or (
+        len(destinations) <= 1 and int(job.get('subCount') or 1) <= 1
+    )
     if summary_needed:
         route_destinations = _route_destinations(materialized)
         # Real size lives on the EXECUTED destination.request, not the route config.
@@ -6106,9 +6150,30 @@ def _process_webhook_job(job: Dict[str, Any]) -> None:
         pass
 
 
-def _webhook_worker_loop() -> None:
+def _webhook_queue_for(broker: Any) -> queue.Queue:
+    """Queue for a broker (created on first job) + its single FIFO worker.
+
+    Exactly one worker per broker: same-broker jobs never interleave (sizing
+    decisions stay sequential); different brokers run in parallel.
+    """
+    key = str(broker or '').strip().lower() or 'default'
+    with _BROKER_QUEUES_LOCK:
+        q = _BROKER_QUEUES.get(key)
+        if q is None:
+            q = queue.Queue()
+            _BROKER_QUEUES[key] = q
+            threading.Thread(target=_webhook_worker_loop, args=(q,), daemon=True, name=f'webhook-worker-{key}').start()
+        return q
+
+
+def _webhook_queue_depth() -> int:
+    with _BROKER_QUEUES_LOCK:
+        return sum(q.qsize() for q in _BROKER_QUEUES.values())
+
+
+def _webhook_worker_loop(job_queue: queue.Queue) -> None:
     while True:
-        job = WEBHOOK_QUEUE.get()
+        job = job_queue.get()
         try:
             if job is None:
                 return
@@ -6140,7 +6205,37 @@ def _webhook_worker_loop() -> None:
                     pass
                 traceback.print_exc()
         finally:
-            WEBHOOK_QUEUE.task_done()
+            job_queue.task_done()
+
+
+def _split_webhook_jobs(payload: Dict[str, Any], materialized: Dict[str, Any], default_execution: Dict[str, Any], origin: str, received_at: str) -> List[tuple]:
+    """One job per destination → (broker, job); single destination → one job.
+
+    Sub-jobs share jobId (one TV signal → one analytics signal_id) and carry
+    destIndexBase so execution ids stay unique per destination.
+    """
+    base_job = {
+        'jobId': secrets.token_hex(8),
+        'receivedAt': received_at,
+        'origin': origin,
+        'payload': copy.deepcopy(payload),
+        'execution': copy.deepcopy(default_execution),
+    }
+    dests = _route_destinations(materialized) or []
+    if len(dests) <= 1:
+        broker = str(dests[0].get('broker') or '') if dests else ''
+        return [(broker, {**base_job, 'route': copy.deepcopy(materialized)})]
+    jobs: List[tuple] = []
+    for i, dest in enumerate(dests):
+        sub_route = copy.deepcopy(materialized)
+        sub_route['destinations'] = [copy.deepcopy(dest)]
+        jobs.append((str(dest.get('broker') or ''), {
+            **base_job,
+            'route': sub_route,
+            'destIndexBase': i,
+            'subCount': len(dests),
+        }))
+    return jobs
 
 
 def _enqueue_webhook_job(payload: Dict[str, Any], materialized: Dict[str, Any], default_execution: Dict[str, Any], origin: str = 'webhook') -> Dict[str, Any]:
@@ -6148,32 +6243,27 @@ def _enqueue_webhook_job(payload: Dict[str, Any], materialized: Dict[str, Any], 
     # Absolute-bar same-bar check uses signal receive time, not fill time.
     payload = copy.deepcopy(payload)
     payload['_receivedAt'] = received_at
-    job = {
-        'jobId': secrets.token_hex(8),
-        'receivedAt': received_at,
-        'origin': origin,
-        'payload': copy.deepcopy(payload),
-        'route': copy.deepcopy(materialized),
-        'execution': copy.deepcopy(default_execution),
-    }
-    WEBHOOK_QUEUE.put(job)
+    jobs = _split_webhook_jobs(payload, materialized, default_execution, origin, received_at)
+    for broker, job in jobs:
+        _webhook_queue_for(broker).put(job)
+    queue_depth = _webhook_queue_depth()
     decision = {
         'receivedAt': received_at,
-        'jobId': job['jobId'],
+        'jobId': jobs[0][1]['jobId'],
         'payload': payload,
         'execution': default_execution,
         'route': materialized,
         'status': 'accepted',
         'queued': True,
-        'queueDepth': WEBHOOK_QUEUE.qsize(),
+        'queueDepth': queue_depth,
     }
-    _journal_queue_backlog(decision['queueDepth'])
+    _journal_queue_backlog(queue_depth)
     _append_multi_destination_journal(
         'accepted',
         received_at,
         payload,
         materialized,
-        lambda destination: (_journal_units_hint(destination or {}, str((destination or {}).get('symbol') or '')) + (" | " if destination else '')) + f"jobId={job['jobId']} | payload={_short_json(payload)} | route={_short_json(destination or materialized, 280)} | queueDepth={decision['queueDepth']}",
+        lambda destination: (_journal_units_hint(destination or {}, str((destination or {}).get('symbol') or '')) + (" | " if destination else '')) + f"jobId={decision['jobId']} | payload={_short_json(payload)} | route={_short_json(destination or materialized, 280)} | queueDepth={queue_depth}",
     )
     return decision
 
@@ -6238,7 +6328,7 @@ class Handler(BaseHTTPRequestHandler):
             observed = load_observed_signals()
             return self._html(200, _render_admin_ui(config, observed, current_user))
         if route_path == '/healthz':
-            return self._json(200, {'status': 'ok', 'build': _build_summary(), 'queueDepth': WEBHOOK_QUEUE.qsize(), 'metricsUpdatedAt': METRICS_CACHE.get('updated_at') or 0.0})
+            return self._json(200, {'status': 'ok', 'build': _build_summary(), 'queueDepth': _webhook_queue_depth(), 'metricsUpdatedAt': METRICS_CACHE.get('updated_at') or 0.0})
         if route_path == '/settings':
             message = ''
             if 'saved=1' in self.path:
@@ -7145,10 +7235,11 @@ def main():
                 pass
     threading.Thread(target=_refresh_fees_bg, name='fee-rates-refresh', daemon=True).start()
     server = ThreadingHTTPServer((SERVER_HOST, SERVER_PORT), Handler)
-    for idx in range(WEBHOOK_WORKER_COUNT):
-        threading.Thread(target=_webhook_worker_loop, name=f'webhook-worker-{idx+1}', daemon=True).start()
-    threading.Thread(target=_metrics_sync_loop, name='broker-metrics-sync', daemon=True).start()
-    threading.Thread(target=_trade_sync_loop, name='broker-trade-sync', daemon=True).start()
+    # Webhook workers: spawned lazily per broker queue (_webhook_queue_for).
+    for _broker in ('alor', 'bybit', 'bingx', 'finam', 'schwab'):
+        threading.Thread(target=_metrics_sync_loop_for, args=(_broker,), daemon=True, name=f'metrics-sync-{_broker}').start()
+    threading.Thread(target=_trade_sync_loop, args=('finam',), daemon=True, name='trade-sync-finam').start()
+    threading.Thread(target=_trade_sync_loop, args=('alor',), daemon=True, name='trade-sync-alor').start()
     threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()
     build = _build_summary()
@@ -7160,11 +7251,11 @@ def main():
         'qty': '',
         'brokers': [],
         'status': 'ok' if analytics_init.get('ok') else 'degraded',
-        'details': f'listening on http://{SERVER_HOST}:{SERVER_PORT}/ pid={os.getpid()} workers={WEBHOOK_WORKER_COUNT} metricsSync={METRICS_SYNC_INTERVAL_SECONDS}s tradeSync={TRADE_SYNC_INTERVAL_SECONDS}s builtAt={build.get("builtAt","")} fileCount={build.get("fileCount","")} analyticsDb={analytics_init.get("path","")} analyticsOk={analytics_init.get("ok")} analyticsError={analytics_init.get("error","")[:200]}',
+        'details': f'listening on http://{SERVER_HOST}:{SERVER_PORT}/ pid={os.getpid()} metricsSync={METRICS_SYNC_INTERVAL_SECONDS}s tradeSync={TRADE_SYNC_INTERVAL_SECONDS}s builtAt={build.get("builtAt","")} fileCount={build.get("fileCount","")} analyticsDb={analytics_init.get("path","")} analyticsOk={analytics_init.get("ok")} analyticsError={analytics_init.get("error","")[:200]}',
         'version': build.get('version', 'unknown'),
         'serverHash': build.get('serverHash', ''),
     })
-    print(f'listening on http://{SERVER_HOST}:{SERVER_PORT}/ workers={WEBHOOK_WORKER_COUNT}')
+    print(f'listening on http://{SERVER_HOST}:{SERVER_PORT}')
     server.serve_forever()
 
 

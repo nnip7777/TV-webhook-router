@@ -1434,5 +1434,81 @@ class TickerOpsTest(unittest.TestCase):
         self.assertEqual(ccc[-1]['q'], '3u')
 
 
+class SplitWebhookJobsTest(unittest.TestCase):
+    """Per-broker queues + one job per destination (broker independence)."""
+
+    def test_single_destination_one_job(self):
+        import server
+        materialized = {'id': 'r1', 'destinations': [{'broker': 'bingx', 'symbol': 'X'}]}
+        jobs = server._split_webhook_jobs({'sourceTicker': 'T'}, materialized, {}, 'webhook', 'ts')
+        self.assertEqual(len(jobs), 1)
+        broker, job = jobs[0]
+        self.assertEqual(broker, 'bingx')
+        self.assertNotIn('destIndexBase', job)
+        self.assertEqual(len(job['route']['destinations']), 1)
+
+    def test_multi_destination_split_per_broker(self):
+        import server
+        materialized = {'id': 'r1', 'destinations': [
+            {'broker': 'bingx', 'symbol': 'A'},
+            {'broker': 'bybit', 'symbol': 'B'},
+        ]}
+        jobs = server._split_webhook_jobs({'sourceTicker': 'T'}, materialized, {}, 'webhook', 'ts')
+        self.assertEqual([b for b, _ in jobs], ['bingx', 'bybit'])
+        # One TV signal → one shared jobId (analytics signal_id stays single).
+        self.assertEqual(len({j['jobId'] for _, j in jobs}), 1)
+        self.assertEqual([j['destIndexBase'] for _, j in jobs], [0, 1])
+        self.assertEqual({j['subCount'] for _, j in jobs}, {2})
+        for _, j in jobs:
+            self.assertEqual(len(j['route']['destinations']), 1)
+
+    def test_queue_per_broker_single_worker_fifo(self):
+        import server
+        q1 = server._webhook_queue_for('bingx')
+        q2 = server._webhook_queue_for('bingx')
+        q3 = server._webhook_queue_for('bybit')
+        self.assertIs(q1, q2, 'same broker must share one FIFO queue')
+        self.assertIsNot(q1, q3, 'different brokers must not share a queue')
+        self.assertGreaterEqual(server._webhook_queue_depth(), 0)
+
+
+class DestIndexBaseExecutionTest(unittest.TestCase):
+    """Split sub-jobs must not clobber each other's execution rows."""
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix='.sqlite3')
+        os.close(fd)
+        self._orig_path = analytics.ANALYTICS_DB_PATH
+        analytics.ANALYTICS_DB_PATH = Path(self.db_path)
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(analytics.SCHEMA_SQL)
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        analytics.ANALYTICS_DB_PATH = self._orig_path
+        os.unlink(self.db_path)
+
+    def test_execution_ids_unique_across_split_jobs(self):
+        def make_decision(dest_index_base, broker):
+            return {
+                'jobId': 'sig-split',
+                'receivedAt': '2026-12-10T00:00:00+00:00',
+                'payload': {'sourceTicker': 'T', 'side': '2short'},
+                'executionResult': {'destinations': [{'broker': broker, 'symbol': 'S'}]},
+                'destIndexBase': dest_index_base,
+            }
+        analytics.record_execution_analytics(make_decision(0, 'bingx'))
+        analytics.record_execution_analytics(make_decision(1, 'bybit'))
+        conn = sqlite3.connect(self.db_path)
+        rows = conn.execute(
+            "SELECT execution_id FROM executions WHERE signal_id='sig-split'"
+        ).fetchall()
+        conn.close()
+        ids = sorted(r[0] for r in rows)
+        self.assertEqual(len(ids), 2, f'execution rows clobbered: {ids}')
+        self.assertNotEqual(ids[0], ids[1])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
