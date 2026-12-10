@@ -1,3 +1,6 @@
+## 2026.11.21-030
+- **Счётчик smart-inc считает только сделки WHR:** ручные сделки из UI биржи (импорт `exchange-sync:*`) больше **не сбивают ритм** — не сбрасывают бар-счётчик и не триггерят same-bar skip. `bars_since_last_fill`/`hours_since_last_fill` игнорируют exchange-sync филлы; считаются только WHR-сигналы (сигнальные филлы). Новая позиция на flip по-прежнему `qty ячейки × bars с последней WHR-сделки` (с restart-окном и капом). 182 tests OK.
+
 ## 2026.11.21-029
 - **Hotfix: NameError `job` ломал все хуки** (с `027`) — `summary_needed` в `_record_webhook_decision` читал `job.subCount`, а `job` там не в области (функция получает `decision`). Теперь: `destIndexBase`/`subCount` пробрасываются из job в decision в `_process_webhook_job` — заодно это чинит **plumbing execution_id для split-джobs** (раньше destIndexBase не доходил до аналитики). Ошибка проявилась на газ-хуках `jobId=1a5fd24f…` (`name 'job' is not defined`). 181 tests OK.
 

@@ -1427,9 +1427,9 @@ def _chosen_fill_epoch(row: sqlite3.Row, prefer_signal_time: bool) -> int | None
 def _fill_time_epochs(conn: sqlite3.Connection, broker: str, symbol: str, prefer_signal_time: bool) -> List[int]:
     """Chosen fill epochs for a symbol.
 
-    Fetches only the 3 needed columns and parses in Python: ORDER BY
-    datetime(observed_at) with early stop measured 4x SLOWER at ~1k fills
-    (per-row datetime() + sort) than the plain scan (~1.4ms).
+    Only WHR-originated fills count: exchange-sync fills (manual trades from
+    the exchange UI / external systems) must not reset the smart-inc bar/hour
+    counter. Fetches only the 3 needed columns and parses in Python.
     """
     rows = conn.execute(
         '''
@@ -1442,6 +1442,9 @@ def _fill_time_epochs(conn: sqlite3.Connection, broker: str, symbol: str, prefer
     ).fetchall()
     epochs: List[int] = []
     for row in rows:
+        sid = str(row['signal_id'] or '') if 'signal_id' in row.keys() else ''
+        if sid.startswith('exchange-sync:'):
+            continue  # manual/external fill — does not reset WHR's counter
         chosen = _chosen_fill_epoch(row, prefer_signal_time)
         if chosen is not None:
             epochs.append(chosen)
@@ -1487,7 +1490,8 @@ def bars_since_last_fill(
     land the fill inside the next bar and falsely skip a new-bar signal).
 
     For WHR fills: prefer signals.received_at of the fill's signal.
-    exchange-sync / missing signal: fall back to fills.observed_at.
+    exchange-sync fills (manual/external trades) are IGNORED — they must not
+    reset WHR's bar counter; missing signal join falls back to fills.observed_at.
     `signal_time`: current signal receivedAt (ISO); default now.
     Absolute buckets: epoch // (tf_minutes*60) — aligned to wall clock.
     Returns None when there is no fill history or tf_minutes <= 0.

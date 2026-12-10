@@ -495,6 +495,28 @@ class BarsSinceLastFillTest(unittest.TestCase):
         )
         self.assertEqual(got, 0.0)
 
+    def test_manual_fill_does_not_reset_counter(self):
+        """Manual exchange-UI fills (exchange-sync) must not touch WHR's bars."""
+        # WHR fill at 13:20 (bucket 13:20)
+        self._insert_fill(
+            observed_at='2026-11-30T13:20:00+00:00',
+            signal_received_at='2026-11-30T13:20:00+00:00',
+            signal_id='sigWHR',
+            fill_id='fWHR',
+        )
+        # Manual fill in the CURRENT bar (13:56 → bucket 13:55) via exchange UI
+        self._insert_fill(
+            observed_at='2026-11-30T13:56:00+00:00',
+            fill_id='fManual',
+            signal_id='exchange-sync:bingx:TEST-USDT',
+        )
+        got = analytics.bars_since_last_fill(
+            'bingx', 'TEST-USDT', 5,
+            signal_time='2026-11-30T13:57:00+00:00',
+        )
+        # 13:20 → 13:55 = 7 buckets; manual fill ignored (would be 0 otherwise).
+        self.assertEqual(got, 7.0)
+
 
 class HoursSinceLastFillTest(unittest.TestCase):
     """Legacy hour-bucket helper still works (default TF path / tests)."""
