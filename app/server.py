@@ -5993,7 +5993,7 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
     # Split jobs (subCount>1) keep the old multi-destination journal shape:
     # per-destination entries only, one route-level summary suppressed.
     summary_needed = bool(decision.get('error')) or (
-        len(destinations) <= 1 and int(job.get('subCount') or 1) <= 1
+        len(destinations) <= 1 and int(decision.get('subCount') or 1) <= 1
     )
     if summary_needed:
         route_destinations = _route_destinations(materialized)
@@ -6152,6 +6152,9 @@ def _process_webhook_job(job: Dict[str, Any]) -> None:
         'execution': job.get('execution') or {},
         'route': materialized,
         'status': 'accepted',
+        # Split jobs (per destination): unique execution_id offset + summary shape.
+        'destIndexBase': job.get('destIndexBase') or 0,
+        'subCount': job.get('subCount') or 1,
     }
 
     try:

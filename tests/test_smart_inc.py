@@ -1514,5 +1514,37 @@ class DestIndexBaseExecutionTest(unittest.TestCase):
         self.assertNotEqual(ids[0], ids[1])
 
 
+class RecordWebhookDecisionScopeTest(unittest.TestCase):
+    """Regression: summary_needed must read subCount from decision, not `job`
+    (NameError in _record_webhook_decision broke all hooks after 027)."""
+
+    def test_no_nameerror_with_split_fields(self):
+        import server
+        names = ('_append_webhook_log', 'record_execution_analytics', '_spawn_sync_fills_bg',
+                 'append_journal', '_safe_append_journal', '_append_multi_destination_journal')
+        orig = {n: getattr(server, n) for n in names}
+        server._append_webhook_log = lambda *a, **k: None
+        server.record_execution_analytics = lambda *a, **k: None
+        server._spawn_sync_fills_bg = lambda *a, **k: None
+        server.append_journal = lambda *a, **k: None
+        server._safe_append_journal = lambda *a, **k: None
+        server._append_multi_destination_journal = lambda *a, **k: None
+        try:
+            dest = {'broker': 'bingx', 'symbol': 'X', 'request': {}, 'results': {},
+                    'skipped': True, 'skipReason': 'avg_within_window'}
+            single = {'jobId': 'j1', 'subCount': 1, 'destIndexBase': 0,
+                      'executionResult': {'destinations': [dest]}, 'payload': {}}
+            server._record_webhook_decision(single, {}, {})
+            split = {'jobId': 'j2', 'subCount': 2, 'destIndexBase': 1,
+                     'executionResult': {'destinations': [dest]}, 'payload': {}}
+            server._record_webhook_decision(split, {}, {})
+            # destIndexBase/subCount live on the decision (job fields are plumbed).
+            self.assertEqual(single.get('destIndexBase'), 0)
+            self.assertEqual(split.get('subCount'), 2)
+        finally:
+            for n, fn in orig.items():
+                setattr(server, n, fn)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
