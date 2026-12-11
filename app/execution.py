@@ -1738,6 +1738,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 if smart_inc_skip:
                     request_payload['openSkippedBySmartInc'] = True
                 _open_skip_reason = 'limit_reached' if open_limit_skip else smart_inc_skip_reason
+                request_payload['openSkipReason'] = _open_skip_reason
                 close_done = bool(request_payload.get('closeOppositeResult')) or str(request_payload.get('nettingAction') or '') == 'target_direction_close_opposite_then_open_target'
                 if close_done and isinstance(close_order_result, dict) and close_order_result.get('retCode') in (None, 0, '0'):
                     # Close succeeded; open was limited — report close result.
@@ -4030,6 +4031,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                             request_payload['openSkippedByLimit'] = True
                         if smart_inc_skip:
                             request_payload['openSkippedBySmartInc'] = True
+                        request_payload['openSkipReason'] = 'limit_reached' if open_limit_skip else smart_inc_skip_reason
                         _set_stage('open_limit_skip_after_close' if open_limit_skip else 'smart_inc_skip_after_close')
                     else:
                         open_side = 'buy' if target_direction == 'long' else 'sell'

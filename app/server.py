@@ -1935,6 +1935,24 @@ def _skip_reason_text(dest: Dict[str, Any]) -> str:
     return _SKIP_REASON_TEXT.get(reason, f'skip: {reason}' if reason else 'skip')
 
 
+def _close_order_qty(result_obj: Any, req: Dict[str, Any]) -> tuple[Any, str]:
+    """Executed close size (contracts) for close-then-open-skipped journaling."""
+    try:
+        order = (((result_obj or {}).get('data') or {}).get('order') or {})
+        q = float(order.get('executedQty') or order.get('quantity') or 0)
+        if q > 0:
+            return q, 'contracts'
+    except (TypeError, ValueError, AttributeError):
+        pass
+    try:
+        q = float((req or {}).get('targetDirectionCloseInitialQty') or 0)
+        if q > 0:
+            return q, 'contracts'
+    except (TypeError, ValueError):
+        pass
+    return None, ''
+
+
 def _safe_append_journal(entry: Dict[str, Any]) -> None:
     try:
         append_journal(entry)
@@ -5936,6 +5954,11 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
     destination_kind = 'quick-order-destination' if origin == 'quick-order' else 'webhook-destination'
     summary_kind = 'quick-order' if origin == 'quick-order' else 'webhook'
     destinations = ((decision.get('executionResult') or {}).get('destinations') or [])
+    # Hoisted: the close-then-open-skipped second record must land on the same
+    # kind the mini-journal reads (webhook summary) when a summary is written.
+    summary_needed = bool(decision.get('error')) or (
+        len(destinations) <= 1 and int(decision.get('subCount') or 1) <= 1
+    )
     destination_debug = []
     for dest in destinations:
         broker = str(dest.get('broker') or '?')
@@ -5991,6 +6014,15 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
         if err and skip_txt:
             detail_parts.append(f"error={err[:260]}")
         order_qty, order_unit = _journal_order_qty(dest, payload)
+        # Close ran + open/add blocked (cell limit / smart-inc): the main record
+        # covers the close — show the close size (not the skipped open size) and
+        # journal the blocked open as its own skipped record below.
+        open_blocked = (not dest.get('skipped')) and bool(
+            req.get('openSkippedByLimit') or req.get('openSkippedBySmartInc'))
+        if open_blocked:
+            close_qty, close_unit = _close_order_qty(result_obj, req)
+            if close_qty is not None:
+                order_qty, order_unit = close_qty, close_unit
         append_journal({
             'time': decision.get('receivedAt'),
             'kind': destination_kind,
@@ -6005,12 +6037,39 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             'venue': venue,
             'details': ' | '.join(detail_parts),
         })
+        if open_blocked:
+            raw_reason = str(req.get('openSkipReason')
+                             or ('limit_reached' if req.get('openSkippedByLimit') else ''))
+            skip_reason = (_SKIP_REASON_TEXT.get(raw_reason)
+                           or (f'skip: {raw_reason}' if raw_reason
+                               else 'skip: open/add подавлен (smart-inc)'))
+            if req.get('openSkippedByLimit'):
+                cap = req.get('openLimit') or {}
+                open_qty = cap.get('orderNotional')
+                open_unit = 'usdt'
+                skip_reason += (f" | limit={cap.get('limit')}"
+                                f" | orderNotional={open_qty}")
+            else:
+                open_qty, open_unit = _journal_order_qty(dest, payload)
+            append_journal({
+                'time': decision.get('receivedAt'),
+                'kind': summary_kind if summary_needed else destination_kind,
+                'ticker': payload.get('sourceTicker'),
+                'source': _payload_signal_source(payload),
+                'side': payload.get('side'),
+                'qty': open_qty,
+                'qtyUnit': open_unit,
+                'brokers': [broker],
+                'status': 'skipped',
+                'symbol': symbol,
+                'venue': venue,
+                'details': ' | '.join([skip_reason, f"payload={_short_json(payload)}"]),
+            })
 
     # Split jobs (subCount>1) keep the old multi-destination journal shape:
     # per-destination entries only, one route-level summary suppressed.
-    summary_needed = bool(decision.get('error')) or (
-        len(destinations) <= 1 and int(decision.get('subCount') or 1) <= 1
-    )
+    # summary_needed is hoisted above the destination loop (shared with the
+    # close-then-open-skipped second record).
     if summary_needed:
         route_destinations = _route_destinations(materialized)
         # Real size lives on the EXECUTED destination.request, not the route config.
@@ -6044,6 +6103,13 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
         if dest_err and not skip_txt:
             summary_detail_parts.append(f"error={dest_err}")
         summary_qty, summary_unit = _journal_order_qty(exec_dest, payload)
+        # Close ran + open blocked: summary shows the executed close size too.
+        summary_req = exec_dest.get('request') or {}
+        if (not exec_dest.get('skipped')) and (
+                summary_req.get('openSkippedByLimit') or summary_req.get('openSkippedBySmartInc')):
+            close_qty, close_unit = _close_order_qty(exec_dest.get('results') or {}, summary_req)
+            if close_qty is not None:
+                summary_qty, summary_unit = close_qty, close_unit
         append_journal({
             'time': decision.get('receivedAt'),
             'kind': summary_kind,

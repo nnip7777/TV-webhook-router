@@ -1568,5 +1568,82 @@ class RecordWebhookDecisionScopeTest(unittest.TestCase):
                 setattr(server, n, fn)
 
 
+class CloseThenOpenSkipJournalTest(unittest.TestCase):
+    """Close OK + open blocked by cell limit → close record + separate skip record.
+
+    Mini-journal reads kind=webhook only — the skip must land there too
+    (summary kind), not only on webhook-destination.
+    """
+
+    def _run(self, dest, sub_count=1, status='placed'):
+        import server
+        from unittest import mock
+        payload = {'sourceTicker': 'NATURALGASNGUSDT.P', 'side': '2short',
+                   'qty': 7, 'src': 'TV'}
+        decision = {
+            'receivedAt': '2026-12-11T13:00:22Z',
+            'origin': 'webhook',
+            'status': status,
+            'subCount': sub_count,
+            'executionResult': {'destinations': [dest]},
+        }
+        materialized = {'id': 'r1', 'destinations': [dest]}
+        entries = []
+        with mock.patch.object(server, 'append_journal',
+                               side_effect=lambda e: entries.append(e)), \
+                mock.patch.object(server, '_append_webhook_log'), \
+                mock.patch.object(server, 'record_execution_analytics'), \
+                mock.patch.object(server, '_spawn_sync_fills_bg'):
+            server._record_webhook_decision(decision, payload, materialized)
+        return entries
+
+    def test_limit_skip_after_close_two_records(self):
+        dest = {
+            'broker': 'bingx', 'symbol': 'NCCO7241NATGAS2USD-USDT', 'category': 'swap',
+            'request': {
+                'qty': '131409.119', 'qtyKind': 'usdt',
+                'openSkippedByLimit': True, 'openSkipReason': 'limit_reached',
+                'openLimit': {'action': 'skip', 'reason': 'limit_reached',
+                              'limit': 2000.0, 'orderNotional': 131409.119},
+            },
+            'results': {'code': 0,
+                        'data': {'order': {'executedQty': '114.319',
+                                           'quantity': '114.319'}}},
+        }
+        entries = self._run(dest)
+        dests = [e for e in entries if e['kind'] == 'webhook-destination']
+        summaries = [e for e in entries if e['kind'] == 'webhook']
+        self.assertEqual(len(dests), 1, entries)
+        self.assertEqual(len(summaries), 2, entries)
+        # Main records show the executed close (114.319 contracts), not the
+        # skipped open size.
+        self.assertEqual(dests[0]['qty'], 114.319)
+        self.assertEqual(dests[0]['qtyUnit'], 'contracts')
+        self.assertEqual(dests[0]['status'], 'placed')
+        # The blocked open/add is its own record: status skipped, USDT notional.
+        skip = [e for e in summaries if e['status'] == 'skipped']
+        self.assertEqual(len(skip), 1, entries)
+        self.assertEqual(skip[0]['qty'], 131409.119)
+        self.assertEqual(skip[0]['qtyUnit'], 'usdt')
+        self.assertIn('больше limit', skip[0]['details'])
+        self.assertIn('limit=2000.0', skip[0]['details'])
+        placed = [e for e in summaries if e['status'] == 'placed']
+        self.assertEqual(len(placed), 1, entries)
+        self.assertEqual(placed[0]['qty'], 114.319)
+
+    def test_pure_open_skip_no_extra_record(self):
+        # No close ran — pure open skipped: one dest record, no split.
+        dest = {
+            'broker': 'bingx', 'symbol': 'X', 'category': 'swap',
+            'skipped': True, 'skipReason': 'limit_reached',
+            'request': {'qty': '7', 'qtyKind': 'usdt'},
+            'results': {'code': 0, 'skipped': True, 'skipReason': 'limit_reached'},
+        }
+        entries = self._run(dest, status='skipped')
+        self.assertEqual(len([e for e in entries if e['kind'] == 'webhook-destination']), 1, entries)
+        self.assertEqual(len([e for e in entries if e['kind'] == 'webhook']), 1, entries)
+        self.assertEqual(len([e for e in entries if e['status'] == 'skipped']), 2, entries)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
