@@ -157,7 +157,7 @@
         ],
         "side": "*",
         "source": [
-          "TV"
+          "none"
         ]
       },
       "destinations": [
@@ -230,15 +230,15 @@
               }
             }
           },
-          "riskPct": 15.0,
+          "riskPct": 25.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
           "tStep": 0.0015,
-          "tal": 5.0,
-          "w_tal": 24.0,
-          "Wind_tal": 24.0,
+          "tal": 2.0,
+          "w_tal": 3.0,
+          "Wind_tal": 3.0,
           "smartIncTf": 5,
           "qty": 7,
           "qtyKind": "contracts",
@@ -246,7 +246,7 @@
         }
       ],
       "uiCreatedAt": "2026-11-02T12:52:17.594310Z",
-      "uiUpdatedAt": "2026-12-09T15:05:39.024624Z"
+      "uiUpdatedAt": "2026-12-11T08:03:25.718318Z"
     },
     {
       "id": "ui-ff1",
@@ -373,23 +373,23 @@
               }
             }
           },
-          "riskPct": 7.0,
+          "riskPct": 20.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
-          "tStep": 1.0,
+          "tStep": 2.0,
           "tal": 2.0,
           "w_tal": 3.0,
           "Wind_tal": 3.0,
           "smartIncTf": 60,
-          "qty": 30,
+          "qty": 15,
           "qtyKind": "contracts",
           "sideMode": "sign"
         }
       ],
       "uiCreatedAt": "2026-12-07T04:20:09.852287Z",
-      "uiUpdatedAt": "2026-12-10T05:01:52.747991Z"
+      "uiUpdatedAt": "2026-12-11T06:53:51.753625Z"
     },
     {
       "id": "ui-amdususdt-p",
@@ -406,6 +406,17 @@
         ]
       },
       "destinations": [
+        {
+          "account": "P095154",
+          "exchange": "FORTS",
+          "executionMode": "maker",
+          "qtyMode": "fixed",
+          "broker": "alor",
+          "symbol": "AMDF",
+          "qty": 1,
+          "qtyKind": "contracts",
+          "sideMode": "sign"
+        },
         {
           "account": "swap",
           "category": "swap",
@@ -475,7 +486,7 @@
               }
             }
           },
-          "riskPct": 8.0,
+          "riskPct": 20.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
@@ -485,13 +496,24 @@
           "w_tal": 3.0,
           "Wind_tal": 3.0,
           "smartIncTf": 60,
-          "qty": 30,
+          "qty": 15,
+          "qtyKind": "contracts",
+          "sideMode": "sign"
+        },
+        {
+          "account": "1915526",
+          "exchange": "RTSX",
+          "executionMode": "maker",
+          "qtyMode": "fixed",
+          "broker": "finam",
+          "symbol": "AMDF@RTSX",
+          "qty": 1,
           "qtyKind": "contracts",
           "sideMode": "sign"
         }
       ],
       "uiCreatedAt": "2026-12-09T13:41:45.693009Z",
-      "uiUpdatedAt": "2026-12-10T05:02:50.516557Z"
+      "uiUpdatedAt": "2026-12-11T06:54:05.165887Z"
     }
   ],
   "brokers": {
