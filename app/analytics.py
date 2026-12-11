@@ -1521,6 +1521,23 @@ def bars_since_last_fill(
     return float(max(0, int(now // step) - int(last // step)))
 
 
+def last_fill_observed_at(broker: str, symbol: str) -> str:
+    """Latest fills.observed_at for (broker, symbol) — '' when none. Local read.
+
+    Used by the background fills-sync loop to fetch incrementally since the
+    last known fill (small page) instead of re-pulling the whole 48h window.
+    """
+    conn = _connect()
+    try:
+        row = conn.execute(
+            'SELECT MAX(observed_at) FROM fills WHERE broker=? AND symbol=?',
+            (str(broker or '').strip().lower(), str(symbol or '').strip()),
+        ).fetchone()
+        return str(row[0] or '') if row else ''
+    finally:
+        conn.close()
+
+
 def open_lot_entry_fees(broker: str, symbol: str, open_side: str = '') -> float:
     """Entry commissions still attached to open lots (already paid on open/add).
 

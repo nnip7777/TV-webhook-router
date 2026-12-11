@@ -45,7 +45,7 @@ from execution import (
     risk_sync_target_isolated,
     risk_sync_window_pct,
 )
-from analytics import analytics_overview, init_analytics_db, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income, sync_funding_income
+from analytics import analytics_overview, init_analytics_db, last_fill_observed_at, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income, sync_funding_income
 from settings import (
     ALOR_API_BASE_URL,
     ALOR_CONFIG_PATH,
@@ -1951,6 +1951,34 @@ def _close_order_qty(result_obj: Any, req: Dict[str, Any]) -> tuple[Any, str]:
     except (TypeError, ValueError):
         pass
     return None, ''
+
+
+def _stage_times_line(req: Dict[str, Any], payload: Dict[str, Any]) -> str:
+    """stageTimes → '+0ms:recv>+123ms:init>…' relative to webhook receive."""
+    times = (req or {}).get('stageTimes')
+    if not isinstance(times, list) or not times:
+        return ''
+    base_ms = None
+    raw = str((payload or {}).get('_receivedAt') or '')
+    if raw:
+        try:
+            base_ms = int(datetime.fromisoformat(raw.replace('Z', '+00:00')).timestamp() * 1000)
+        except ValueError:
+            base_ms = None
+    if base_ms is None:
+        try:
+            base_ms = int(times[0][1])
+        except (TypeError, ValueError, IndexError):
+            return ''
+    parts: List[str] = ['+0ms:recv']
+    for item in times[:60]:
+        try:
+            parts.append(f'+{max(0, int(item[1]) - base_ms)}ms:{item[0]}')
+        except (TypeError, ValueError, IndexError):
+            continue
+    if len(times) > 60:
+        parts.append(f'…({len(times)} stages)')
+    return 'stageTimes=' + '>'.join(parts)
 
 
 def _safe_append_journal(entry: Dict[str, Any]) -> None:
@@ -4716,6 +4744,60 @@ def _funding_sync_loop_for(broker: str) -> None:
         time.sleep(max(1.0, _FUNDING_SYNC_INTERVAL_SECONDS - (time.time() - t0)))
 
 
+_FILLS_SYNC_INTERVAL_SECONDS = 60
+_FILLS_SYNC_OVERLAP_SECONDS = 300
+
+
+def _fills_sync_symbols(broker: str) -> List[str]:
+    """Routing destinations' symbols for a broker (flat or open — sizing needs
+    the last WHR fill even when the position is closed)."""
+    broker_l = str(broker or '').strip().lower()
+    symbols: List[str] = []
+    try:
+        cfg = load_config()
+    except Exception:
+        return symbols
+    for route in (cfg.get('routes') or []):
+        for dest in (route.get('destinations') or []):
+            if str(dest.get('broker') or '').strip().lower() != broker_l:
+                continue
+            sym = str(dest.get('symbol') or '').strip()
+            if sym and sym not in symbols:
+                symbols.append(sym)
+    return symbols
+
+
+def _fills_sync_once(broker: str) -> None:
+    """Incremental fills import: since the last local fill (5-min overlap),
+    48h bootstrap when unknown. B: keeps the counter/analytics fresh without
+    a foreground sync inside the webhook hot path."""
+    for sym in _fills_sync_symbols(broker):
+        try:
+            since = last_fill_observed_at(broker, sym)
+            if since:
+                try:
+                    dt = datetime.fromisoformat(since.replace('Z', '+00:00'))
+                    since = datetime.fromtimestamp(
+                        dt.timestamp() - _FILLS_SYNC_OVERLAP_SECONDS,
+                        dt.tzinfo).isoformat()
+                except ValueError:
+                    since = ''
+            sync_exchange_fills(broker, sym, lookback_hours=48, since_iso=since)
+        except Exception:
+            pass
+
+
+def _fills_sync_loop_for(broker: str) -> None:
+    """Per-broker fills poll — independent cadence per broker."""
+    while True:
+        t0 = time.time()
+        try:
+            _fills_sync_once(broker)
+        except Exception:
+            print(f'[{broker}-fills-sync] {traceback.format_exc()}', flush=True)
+        time.sleep(max(1.0, _FILLS_SYNC_INTERVAL_SECONDS - (time.time() - t0)))
+
+
 def _bingx_risk_sync_loop() -> None:
     """Periodic risk check for BingX — own interval, cycle+sleep ≈ interval."""
     from settings import env_bool_per_broker, env_int_per_broker
@@ -6009,6 +6091,9 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             detail_parts.append(f"request={_short_json(req, 260)}")
         if risk_details:
             detail_parts.append(f"risk={risk_details}")
+        stage_times = _stage_times_line(req, payload)
+        if stage_times:
+            detail_parts.append(stage_times)
         if result_obj and not dest.get('skipped') and not err:
             detail_parts.append(f"result={_short_json(result_obj, 260)}")
         if err and skip_txt:
@@ -7379,6 +7464,8 @@ def main():
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()
     threading.Thread(target=_funding_sync_loop_for, args=('bingx',), daemon=True, name='funding-sync-bingx').start()
     threading.Thread(target=_funding_sync_loop_for, args=('bybit',), daemon=True, name='funding-sync-bybit').start()
+    threading.Thread(target=_fills_sync_loop_for, args=('bingx',), daemon=True, name='fills-sync-bingx').start()
+    threading.Thread(target=_fills_sync_loop_for, args=('bybit',), daemon=True, name='fills-sync-bybit').start()
     build = _build_summary()
     append_journal({
         'time': _utcnow_iso(),

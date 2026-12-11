@@ -923,12 +923,11 @@ class ExecuteBingXFlipSkipTest(unittest.TestCase):
 
     def setUp(self):
         self._orig = {}
-        for name in ('BingXBroker', 'bars_since_last_fill', 'sync_exchange_fills',
+        for name in ('BingXBroker', 'bars_since_last_fill',
                      'open_lot_entry_fees', 'fetch_taker_fee_rate_pct', '_bingx_fetch_actual_fills',
                      'position_funding_pnl'):
             self._orig[name] = getattr(execution, name)
         execution.BingXBroker = FlipFakeBingXBroker
-        execution.sync_exchange_fills = lambda *a, **k: {}
         execution.open_lot_entry_fees = lambda *a, **k: 0.0
         execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
         execution._bingx_fetch_actual_fills = lambda *a, **k: {'fills': []}
@@ -1151,11 +1150,10 @@ class ExecuteBybitAvgTolQtyKindTest(unittest.TestCase):
 
     def setUp(self):
         self._orig = {}
-        for name in ('BybitBroker', 'bars_since_last_fill', 'sync_exchange_fills',
+        for name in ('BybitBroker', 'bars_since_last_fill',
                      'fetch_taker_fee_rate_pct', 'position_funding_pnl'):
             self._orig[name] = getattr(execution, name)
         execution.BybitBroker = FakeBybitBroker
-        execution.sync_exchange_fills = lambda *a, **k: {}
         execution.fetch_taker_fee_rate_pct = lambda *a, **k: (0.05, 'test')
         execution.position_funding_pnl = lambda *a, **k: 0.0
         FakeBybitBroker.last_qty = None
@@ -1643,6 +1641,38 @@ class CloseThenOpenSkipJournalTest(unittest.TestCase):
         self.assertEqual(len([e for e in entries if e['kind'] == 'webhook-destination']), 1, entries)
         self.assertEqual(len([e for e in entries if e['kind'] == 'webhook']), 1, entries)
         self.assertEqual(len([e for e in entries if e['status'] == 'skipped']), 2, entries)
+
+
+class StageTimesAndFillsSyncTest(unittest.TestCase):
+    """stageTimes journal rendering + background fills-sync symbol discovery."""
+
+    def test_stage_times_line_relative_to_received(self):
+        import server
+        req = {'stageTimes': [['init', 1000], ['prepare_limit_order', 1250], ['init', 1500]]}
+        payload = {'_receivedAt': '1970-01-01T00:00:01.000Z'}
+        line = server._stage_times_line(req, payload)
+        self.assertEqual(
+            line,
+            'stageTimes=+0ms:recv>+0ms:init>+250ms:prepare_limit_order>+500ms:init')
+
+    def test_stage_times_line_empty(self):
+        import server
+        self.assertEqual(server._stage_times_line({}, {}), '')
+        self.assertEqual(server._stage_times_line({'stageTimes': []},
+                                                  {'_receivedAt': 'x'}), '')
+
+    def test_fills_sync_symbols_per_broker_unique(self):
+        import server
+        from unittest import mock
+        cfg = {'routes': [
+            {'destinations': [{'broker': 'bingx', 'symbol': 'A'},
+                              {'broker': 'bybit', 'symbol': 'B'}]},
+            {'destinations': [{'broker': 'BingX', 'symbol': 'A'},
+                              {'broker': 'bingx', 'symbol': 'C'}]},
+        ]}
+        with mock.patch.object(server, 'load_config', return_value=cfg):
+            self.assertEqual(server._fills_sync_symbols('bingx'), ['A', 'C'])
+            self.assertEqual(server._fills_sync_symbols('bybit'), ['B'])
 
 
 if __name__ == '__main__':

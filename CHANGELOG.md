@@ -1,3 +1,10 @@
+## 2026.11.21-034
+- **Ускорение flip-исполнения BingX ≈5с → ≈2с (замеренный разбор 11.12 13:00):**
+  - **A.** Один `get_positions` на джобу — avg_tol-пробник, limit-cap-пробник и `get_positions_before` делят общий pre-close снапшот (было 3 GET ≈0.75с → 1).
+  - **B.** Убран foreground `sync_exchange_fills` из smart-inc (Bybit+BingX, ≈0.85с) — счётчик баров считает только WHR-филлы (030), свежесть даёт **новый фоновый fills-sync** (per-broker, 60с, инкрементально с последнего филла + 5мин overlap, bootstrap 48ч) для всех routing-символов.
+  - **C.** `get_position_mode` + `get_balance` стартуют на daemon-потоке ДО `prepare_limit_order` (~1с стакана) и перекрываются им.
+  - **stageTimes**: каждый `_set_stage` пишет `[name, epoch_ms]` в request; в журнале строка `stageTimes=+0ms:recv>+123ms:init>…` (от получения вебхука) — тайминг каждого этапа виден посекундно без реконструкции.
+
 ## 2026.11.21-033
 - **Flip «закрытие OK + open скипнут» → две записи в журнале:** когда close прошёл, а open/add заблокирован ячейкой `limit` (или smart-inc), раньше одна запись `placed` с qty открытой позиции маскировала скип (это был спорный кейс газа 11.12 13:00:22: закрыт лонг 114.319 contracts, add 131409.119 USDT пропал по limit=2000 без видимой записи). Теперь: главная запись показывает **qty закрытия** (contracts), вторая запись — `status=skipped` с текстом причины и `orderNotional` (попадает и в мини-журнал админки: kind=webhook). Причина также сохраняется в `request.openSkipReason` (Bybit+BingX).
 

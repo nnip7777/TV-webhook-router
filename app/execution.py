@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib.util
 import json
 import math
@@ -17,7 +18,6 @@ from analytics import (
     bars_since_last_fill,
     hours_since_last_fill,
     open_lot_entry_fees,
-    sync_exchange_fills,
 )
 from bingx_adapter import BingXBroker
 from bybit_adapter import BybitBroker
@@ -853,6 +853,25 @@ def _resolve_side(side_raw: str, signal_mode: str) -> tuple[str, str, str]:
     return side_raw, signal_mode, ''
 
 
+def _fire_get(fn):
+    """C: start a blocking call on a daemon thread, return a Future.
+
+    Caller reads the result later via fut.result() — independent GETs
+    (position mode, balance) overlap prepare_limit_order instead of
+    running after it. Daemon thread: no shutdown needed on early returns.
+    """
+    fut = concurrent.futures.Future()
+
+    def _worker() -> None:
+        try:
+            fut.set_result(fn())
+        except BaseException as exc:  # noqa: BLE001 — re-raised at .result()
+            fut.set_exception(exc)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return fut
+
+
 def _with_retry(fn, delays=(0.0, 0.7, 1.5, 3.0), predicate=None):
     last_error = None
     for delay in delays:
@@ -964,12 +983,9 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
             base_qty = None
         if base_qty is not None:
             # Same-bar dedup on exchange symbol (NG1! + NATURAL… → one fill).
-            # Pull freshest exchange fills first — bg sync runs only AFTER the
-            # webhook job, so sizing would otherwise miss manual/other fills.
-            try:
-                sync_exchange_fills(broker, symbol, lookback_hours=48)
-            except Exception:
-                pass
+            # B: no foreground fills sync — the bar/hour counter counts WHR
+            # fills only (030); freshness comes from the fills-sync bg loop
+            # plus the after-job spawn.
             tf_min = smart_inc_tf_minutes(destination)
             bars = bars_since_last_fill(broker, symbol, tf_min, signal_time=payload.get('_receivedAt'))
             multiplier = smart_inc_multiplier(bars, broker)
@@ -2712,6 +2728,17 @@ def _bingx_quantize_contract_qty_up(value: Any, quantity_precision: int) -> str:
 async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:
     broker = destination['broker']
     symbol = destination['symbol']
+    # A: one positions GET per job — avg_tol probe, limit-cap probe and
+    # get_positions_before (inside _run) share the same pre-close snapshot.
+    # A failed fetch leaves the box empty → the next caller retries fresh.
+    _pos_snapshot: List[Any] = []
+
+    def _positions_pre_close_once() -> Any:
+        if not _pos_snapshot:
+            _pos_snapshot.append(
+                BingXBroker(testnet=bool(destination.get('testnet', False)))
+                .get_positions(symbol))
+        return _pos_snapshot[0]
     side_raw = str(destination.get('side', payload['side'])).strip().lower()
     signal_mode = str(destination.get('signalMode') or payload.get('signalMode') or 'step-side').strip().lower()
     target_direction = ''
@@ -2738,11 +2765,8 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             base_qty = None
         if base_qty is not None:
             # Same-bar dedup on exchange symbol (NG1! + NATURAL… → one fill).
-            # Pull freshest exchange fills first (see Bybit path).
-            try:
-                sync_exchange_fills(broker, symbol, lookback_hours=48)
-            except Exception:
-                pass
+            # B: no foreground fills sync — counter counts WHR fills only (030);
+            # freshness comes from the fills-sync bg loop + after-job spawn.
             tf_min = smart_inc_tf_minutes(destination)
             bars = bars_since_last_fill(broker, symbol, tf_min, signal_time=payload.get('_receivedAt'))
             multiplier = smart_inc_multiplier(bars, broker)
@@ -2754,8 +2778,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             pos_mark = 0.0
             if smart_inc_tol is not None:
                 try:
-                    _probe = BingXBroker()
-                    _prows = _bingx_position_rows(_probe.get_positions(symbol), symbol)
+                    _prows = _bingx_position_rows(_positions_pre_close_once(), symbol)
                     _want = 'LONG' if target_direction == 'long' else 'SHORT'
                     for _row in _prows:
                         _rs = str(_row.get('positionSide') or _row.get('side') or '').upper()
@@ -2951,8 +2974,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
         _has_opposite = False
         _probe_failed = False
         try:
-            _probe = BingXBroker(testnet=testnet)
-            _prows = _bingx_position_rows(_probe.get_positions(symbol), symbol)
+            _prows = _bingx_position_rows(_positions_pre_close_once(), symbol)
             _want = 'LONG' if (target_direction == 'long' or side == 'buy') else 'SHORT'
             _opp = 'SHORT' if _want == 'LONG' else 'LONG'
 
@@ -3082,6 +3104,9 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
         trace = request_payload.setdefault('stageTrace', [])
         if not trace or trace[-1] != name:
             trace.append(name)
+        # stageTimes: [name, epoch_ms] per call (repeats kept — shows durations)
+        request_payload.setdefault('stageTimes', []).append(
+            [name, int(time.time() * 1000)])
 
     # Smart-inc skip suppresses only the open/add — close/keep of an opposite leg
     # must still run (same rule as open_limit_skip / C-A).
@@ -3128,6 +3153,14 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
     try:
         def _run() -> Dict[str, Any]:
             client = BingXBroker(testnet=testnet)
+            # C: fire independent GETs now — they overlap prepare_limit_order
+            # (~1s of book fetch) instead of queueing after it.
+            _mode_fut = _fire_get(client.get_position_mode) if (
+                signal_mode == 'target-direction' or bingx_hedged_mode is not None
+            ) else None
+            _bal_fut = _fire_get(client.get_balance) if (
+                risk_pct is not None and risk_pct > 0
+            ) else None
             _set_stage('prepare_limit_order')
             prepared = client.prepare_limit_order(symbol=symbol, side=side, qty=quantity, price=price, qty_kind=open_qty_kind)
             request_payload['price'] = prepared['price']
@@ -3166,7 +3199,8 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             current_position_mode = None
             if target_direction_mode or is_non_crypto_index or bingx_hedged_mode is not None:
                 _set_stage('get_position_mode')
-                position_mode_info = client.get_position_mode()
+                position_mode_info = (_mode_fut.result() if _mode_fut is not None
+                                      else client.get_position_mode())
                 request_payload['positionModeInfo'] = position_mode_info
                 dual_side = str(((position_mode_info.get('data') or {}).get('dualSidePosition')) or '').lower()
                 if dual_side in ('true', 'false'):
@@ -3229,7 +3263,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
             target_mode_close_then_open = False
             if current_position_mode is True:
                 _set_stage('get_positions_before')
-                positions_before_for_netting = client.get_positions(prepared['symbol'])
+                positions_before_for_netting = _positions_pre_close_once()
                 request_payload['positionPayloadBeforeRaw'] = positions_before_for_netting
                 position_rows_before = _bingx_position_rows(positions_before_for_netting, prepared['symbol'])
                 buckets_before = _bingx_position_buckets(positions_before_for_netting, prepared['symbol'])
@@ -3401,19 +3435,24 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 request_payload['riskControlMode'] = 'enabled_for_non_crypto'
 
             if risk_control_enabled:
-                # A/C: reuse netting snapshot when dual; else parallel GET balance ∥ positions.
+                # A/C: reuse netting snapshot when dual; balance may already be
+                # in flight from _run start (fired to overlap prepare).
                 if current_position_mode is True:
                     _set_stage('get_balance_before')
-                    balance = client.get_balance()
+                    balance = _bal_fut.result() if _bal_fut is not None else client.get_balance()
                     positions_before = positions_before_for_netting
                 else:
                     _set_stage('get_balance_before')
-                    import concurrent.futures
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                        fut_bal = pool.submit(client.get_balance)
-                        fut_pos = pool.submit(client.get_positions, prepared['symbol'])
-                        balance = fut_bal.result()
-                        positions_before = fut_pos.result()
+                    if _bal_fut is not None:
+                        balance = _bal_fut.result()
+                        positions_before = client.get_positions(prepared['symbol'])
+                    else:
+                        import concurrent.futures
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                            fut_bal = pool.submit(client.get_balance)
+                            fut_pos = pool.submit(client.get_positions, prepared['symbol'])
+                            balance = fut_bal.result()
+                            positions_before = fut_pos.result()
                 equity = _bingx_account_equity(balance)
                 margin_ops['balance'] = balance
                 before_position = _bingx_extract_position(positions_before, prepared['symbol'], requested_position_side)
