@@ -157,7 +157,7 @@
         ],
         "side": "*",
         "source": [
-          "none"
+          "TV"
         ]
       },
       "destinations": [
@@ -230,7 +230,7 @@
               }
             }
           },
-          "riskPct": 25.0,
+          "riskPct": 20.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
@@ -246,7 +246,7 @@
         }
       ],
       "uiCreatedAt": "2026-11-02T12:52:17.594310Z",
-      "uiUpdatedAt": "2026-12-11T08:03:25.718318Z"
+      "uiUpdatedAt": "2026-12-11T12:06:09.170392Z"
     },
     {
       "id": "ui-ff1",
@@ -486,7 +486,7 @@
               }
             }
           },
-          "riskPct": 20.0,
+          "riskPct": 9.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
@@ -513,7 +513,7 @@
         }
       ],
       "uiCreatedAt": "2026-12-09T13:41:45.693009Z",
-      "uiUpdatedAt": "2026-12-11T06:54:05.165887Z"
+      "uiUpdatedAt": "2026-12-11T11:41:49.752851Z"
     }
   ],
   "brokers": {
