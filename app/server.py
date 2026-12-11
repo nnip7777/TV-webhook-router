@@ -2471,6 +2471,8 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
             row_classes.append('journal-row-server-start')
         if item_status_raw in ('error', 'execution_error', 'partial_error', 'invalid_json', 'missing_fields', 'route_not_found'):
             row_classes.append('journal-row-error')
+        if item_status_raw == 'warning':
+            row_classes.append('journal-row-warning')
         if item_status_raw == 'skipped':
             row_classes.append('journal-row-skipped')
         ts = html.escape(_display_local_time(item.get('time') or item.get('receivedAt') or ''))
@@ -2515,7 +2517,7 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
             week_values.append(value)
     week_options = ''.join(f"<option value='{html.escape(v)}' {'selected' if week == v else ''}>{html.escape(v)}</option>" for v in week_values)
     broker_options = ''.join(f"<option value='{name}' {'selected' if broker == name else ''}>{name}</option>" for name in ['alor','bybit','bingx','finam','schwab'])
-    status_options = ''.join(f"<option value='{name}' {'selected' if status == name else ''}>{name}</option>" for name in ['accepted','placed','filled','executed','execution_error','partial_error','route_not_found','invalid_json','missing_fields','ok','error'])
+    status_options = ''.join(f"<option value='{name}' {'selected' if status == name else ''}>{name}</option>" for name in ['accepted','placed','filled','executed','execution_error','partial_error','route_not_found','invalid_json','missing_fields','ok','warning','error'])
     kind_options = ''.join(f"<option value='{name}' {'selected' if kind == name else ''}>{name}</option>" for name in ['webhook','quick-order','settings-save','settings-sync','risk-sync','server-start'])
     prev_link = f"/journal?week={html.escape(week)}&broker={html.escape(broker)}&ticker={html.escape(ticker)}&status={html.escape(status)}&kind={html.escape(kind)}&sort={html.escape(sort)}&page={page-1}" if page > 1 else ''
     next_link = f"/journal?week={html.escape(week)}&broker={html.escape(broker)}&ticker={html.escape(ticker)}&status={html.escape(status)}&kind={html.escape(kind)}&sort={html.escape(sort)}&page={page+1}" if end_idx < total else ''
@@ -2541,6 +2543,7 @@ def _render_journal_page(week: str = '', broker: str = '', ticker: str = '', sta
     .journal-row-error td {{ background: rgba(239, 68, 68, 0.08); }}
     .journal-row-server-start.journal-row-error td {{ background: linear-gradient(90deg, rgba(59, 130, 246, 0.12), rgba(239, 68, 68, 0.08)); }}
     .journal-row-skipped td {{ background: rgba(234, 179, 8, 0.10); }}
+    .journal-row-warning td {{ background: rgba(234, 179, 8, 0.10); }}
   </style>
 </head>
 <body>
@@ -4552,7 +4555,7 @@ def _bingx_risk_sync_once() -> None:
             f" | notional={notional:.8g} available={available:.8g}"
         )
 
-        def _bingx_skip(reason: str) -> None:
+        def _bingx_skip(reason: str, status: str = 'error') -> None:
             append_journal({
                 'time': _utcnow_iso(),
                 'kind': 'risk-sync',
@@ -4560,7 +4563,7 @@ def _bingx_risk_sync_once() -> None:
                 'side': position_side,
                 'qty': '',
                 'brokers': ['bingx'],
-                'status': 'error',
+                'status': status,
                 'details': details + ' | skip=' + reason,
             })
 
@@ -4581,7 +4584,7 @@ def _bingx_risk_sync_once() -> None:
         else:
             reduce_amt = max(0.0, isolated - max(target_margin, min_margin))
             if reduce_amt <= 1e-8:
-                _bingx_skip('already_at_floor')
+                _bingx_skip('already_at_floor', 'warning')
                 continue
             # BingX caps how much can be pulled out of an isolated position:
             # asking for more → 101253 «Adjustable margin is insufficient»
@@ -4594,7 +4597,7 @@ def _bingx_risk_sync_once() -> None:
             if max_red is not None:
                 reduce_amt = min(reduce_amt, max_red)
             if reduce_amt <= 1e-8:
-                _bingx_skip('max_margin_reduction')
+                _bingx_skip('max_margin_reduction', 'warning')
                 continue
             amount = reduce_amt
             direction = 2

@@ -1,3 +1,6 @@
+## 2026.11.21-032
+- **risk-sync skip'ы пола/лимита → статус `warning` (жёлтая строка):** `already_at_floor` и `max_margin_reduction` больше не пишутся в журнал как `error` — это состояние «биржа не разрешает снимать маржу», а не сбой исполнения (AMD 11.12: `maxMarginReduction=0`, пока позиция в большой прибыли — биржа считает прибыль занятой маржой и запрещает reduce; спамило error каждые 5с). В журнале появился статус `warning` + жёлтая подсветка строки + пункт в фильтре статусов.
+
 ## 2026.11.21-031
 - **risk-sync reduce clamp к `maxMarginReduction`:** periodic `_bingx_risk_sync_once` больше не запрашивает у биржи снятие маржи сверх лимита позиции — раньше целевое снятие (например 3.45 USDT у AMD) превышало `maxMarginReduction` биржи и каждые 5с сыпалась ошибка `101253 Adjustable margin is insufficient` (676 записей в журнале). Теперь `reduce_amt = min(расчёт, maxMarginReduction)`; лимит 0 → skip `max_margin_reduction`.
 
