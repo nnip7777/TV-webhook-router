@@ -486,7 +486,7 @@
               }
             }
           },
-          "riskPct": 9.0,
+          "riskPct": 15.0,
           "marginType": "ISOLATED",
           "cross": true,
           "limit": 2000.0,
@@ -513,7 +513,7 @@
         }
       ],
       "uiCreatedAt": "2026-12-09T13:41:45.693009Z",
-      "uiUpdatedAt": "2026-12-11T11:41:49.752851Z"
+      "uiUpdatedAt": "2026-12-11T14:38:42.466760Z"
     }
   ],
   "brokers": {
