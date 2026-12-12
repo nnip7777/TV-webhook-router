@@ -1,3 +1,6 @@
+## 2026.11.21-035
+- **Fix: `KeyError: 'qty'` на RF-назначениях (alor/finam/schwab) — execution_error каждый час по AMD:** ловушка eager-default в Python — `destination.get('qty', payload['qty'])` вычисляет `payload['qty']` ДО вызова get, поэтому при пейлоаде TV **без поля qty** (шаблон AMDUSUSDT.P: `acond/as_05` — там только tal/w_tal) падало даже при наличии qty в ячейке. Так падали все RF-ноги маршрута AMD (AMDF, AMDF@RTSX) с16:00 и17:0012.12 (bingx-нога при этом корректно скипалась). Исправлено во всех8 местах: `payload['qty']`/`payload['side']` → `.get()` (workspace-executor, finam-legacy, schwab, side-поля bybit/bingx/finam).
+
 ## 2026.11.21-034
 - **Ускорение flip-исполнения BingX ≈5с → ≈2с (замеренный разбор 11.12 13:00):**
   - **A.** Один `get_positions` на джобу — avg_tol-пробник, limit-cap-пробник и `get_positions_before` делят общий pre-close снапшот (было 3 GET ≈0.75с → 1).

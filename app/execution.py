@@ -906,13 +906,13 @@ async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: 
     broker = destination['broker']
     symbol = destination['symbol']
     exchange = destination['exchange']
-    side_raw = str(destination.get('side', payload['side'])).strip().lower()
+    side_raw = str(destination.get('side', payload.get('side'))).strip().lower()
     signal_mode = str(destination.get('signalMode') or payload.get('signalMode') or '').strip().lower()
     target_direction = str(destination.get('targetDirection') or payload.get('targetDirection') or '').strip().lower()
     side, signal_mode, resolved_dir = _resolve_side(side_raw, signal_mode)
     if resolved_dir:
         target_direction = resolved_dir
-    quantity = int(float(destination.get('qty', payload['qty'])))
+    quantity = int(float(destination.get('qty', payload.get('qty'))))
     use_limit = str(destination.get('executionMode', 'maker')).lower() != 'market'
     request_payload = {
         'ticker': symbol,
@@ -949,7 +949,7 @@ async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: 
 async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:
     broker = destination['broker']
     symbol = destination['symbol']
-    side_raw = str(destination.get('side', payload['side'])).strip().lower()
+    side_raw = str(destination.get('side', payload.get('side'))).strip().lower()
     signal_mode = str(destination.get('signalMode') or payload.get('signalMode') or 'step-side').strip().lower()
     target_direction = ''
     side, signal_mode, resolved_dir = _resolve_side(side_raw, signal_mode)
@@ -2739,7 +2739,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                 BingXBroker(testnet=bool(destination.get('testnet', False)))
                 .get_positions(symbol))
         return _pos_snapshot[0]
-    side_raw = str(destination.get('side', payload['side'])).strip().lower()
+    side_raw = str(destination.get('side', payload.get('side'))).strip().lower()
     signal_mode = str(destination.get('signalMode') or payload.get('signalMode') or 'step-side').strip().lower()
     target_direction = ''
     side, signal_mode, resolved_dir = _resolve_side(side_raw, signal_mode)
@@ -4430,7 +4430,7 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
 
 async def _execute_finam(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:
-    side_raw = str(destination.get('side', payload['side'])).strip().lower()
+    side_raw = str(destination.get('side', payload.get('side'))).strip().lower()
     signal_mode = str(destination.get('signalMode') or payload.get('signalMode') or '').strip().lower()
     if side_raw in ('2long', '2short', 'long', 'short') or signal_mode == 'target-direction':
         return await _execute_via_workspace_executor(payload, destination)
@@ -4438,7 +4438,7 @@ async def _execute_finam(payload: Dict[str, Any], destination: Dict[str, Any]) -
     broker = destination['broker']
     symbol = destination['symbol']
     side = side_raw
-    quantity = destination.get('qty', payload['qty'])
+    quantity = destination.get('qty', payload.get('qty'))
     exchange = destination.get('exchange', 'MOEX')
     price = destination.get('price') or payload.get('price')
     dry_run = bool(destination.get('dryRun', False) or payload.get('dryRun', False))
@@ -4477,8 +4477,8 @@ async def _execute_finam(payload: Dict[str, Any], destination: Dict[str, Any]) -
 async def _execute_schwab(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:
     broker = destination['broker']
     symbol = destination['symbol']
-    side = str(destination.get('side', payload['side'])).lower()
-    quantity = destination.get('qty', payload['qty'])
+    side = str(destination.get('side', payload.get('side'))).lower()
+    quantity = destination.get('qty', payload.get('qty'))
     account_id = destination.get('account', 'primary')
     dry_run = bool(destination.get('dryRun', False) or payload.get('dryRun', False))
     request_payload = {
