@@ -1568,6 +1568,12 @@ def _op_qty_label(qty: Any, unit: Any) -> str:
         return ''
     u = str(unit or '').strip().lower()
     suffix = {'usdt': 'u', 'contracts': 'c'}.get(u, u)
+    if u == 'usdt':
+        # USDT has2 decimals —36432.878091999955u →36432.88u
+        try:
+            q = f'{float(qty):.2f}'
+        except (TypeError, ValueError):
+            pass
     return f'{q}{suffix}' if suffix else q
 
 
@@ -1614,9 +1620,13 @@ def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
                         local_t = dt.astimezone().strftime('%H:%M:%S')
                     except Exception:
                         local_t = ts[11:19] if len(ts) >= 19 else ts
+                    op = _op_label(entry.get('side'), entry.get('details'))
+                    acond = str(entry.get('acond') or '').strip()
+                    if acond:
+                        op = f'{op}·{acond}'
                     ordered.setdefault(ticker, []).append({
                         't': local_t,
-                        'op': _op_label(entry.get('side'), entry.get('details')),
+                        'op': op,
                         'q': _op_qty_label(entry.get('qty'), entry.get('qtyUnit')),
                         's': _op_status_class(entry.get('status')),
                     })
@@ -2425,6 +2435,7 @@ def _append_multi_destination_journal(status: str, received_at: str, payload: Di
             'kind': 'webhook',
             'ticker': payload.get('sourceTicker'),
             'side': payload.get('side'),
+            'acond': str(payload.get('acond') or ''),
             'qty': payload.get('qty'),
             'qtyUnit': _payload_qty_unit(payload),
             'brokers': [destination.get('broker')] if destination.get('broker') else [],
@@ -2442,6 +2453,7 @@ def _append_multi_destination_journal(status: str, received_at: str, payload: Di
             'kind': 'webhook-destination',
             'ticker': payload.get('sourceTicker'),
             'side': payload.get('side'),
+            'acond': str(payload.get('acond') or ''),
             'qty': payload.get('qty'),
             'qtyUnit': _payload_qty_unit(payload),
             'brokers': [destination.get('broker')] if destination.get('broker') else [],
@@ -6201,6 +6213,7 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             'ticker': payload.get('sourceTicker'),
             'source': _payload_signal_source(payload),
             'side': payload.get('side'),
+            'acond': str(payload.get('acond') or ''),
             'qty': summary_qty,
             'qtyUnit': summary_unit,
             'brokers': [d.get('broker') for d in single_destination if d.get('broker')],

@@ -1,3 +1,6 @@
+## 2026.11.21-036
+- **Мини-журнал: тип сигнала (acond) и округление USDT:** в запись журнала (summary + multi-dest) добавлено поле `acond` из пейлоада TV; op в мини-журнале теперь вида `2l·as_05` (без acond — как раньше, для старых записей). Количество в USDT округляется до2 знаков: `36432.878091999955u` → `36432.88u` (contracts не трогаем — у них своя точность).
+
 ## 2026.11.21-035
 - **Fix: `KeyError: 'qty'` на RF-назначениях (alor/finam/schwab) — execution_error каждый час по AMD:** ловушка eager-default в Python — `destination.get('qty', payload['qty'])` вычисляет `payload['qty']` ДО вызова get, поэтому при пейлоаде TV **без поля qty** (шаблон AMDUSUSDT.P: `acond/as_05` — там только tal/w_tal) падало даже при наличии qty в ячейке. Так падали все RF-ноги маршрута AMD (AMDF, AMDF@RTSX) с16:00 и17:0012.12 (bingx-нога при этом корректно скипалась). Исправлено во всех8 местах: `payload['qty']`/`payload['side']` → `.get()` (workspace-executor, finam-legacy, schwab, side-поля bybit/bingx/finam).
 
