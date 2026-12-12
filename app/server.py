@@ -1569,9 +1569,9 @@ def _op_qty_label(qty: Any, unit: Any) -> str:
     u = str(unit or '').strip().lower()
     suffix = {'usdt': 'u', 'contracts': 'c'}.get(u, u)
     if u == 'usdt':
-        # USDT has2 decimals —36432.878091999955u →36432.88u
+        # USDT has2 decimals —36432.878091999955u →36432.88u,7 →7u
         try:
-            q = f'{float(qty):.2f}'
+            q = f'{float(qty):.2f}'.rstrip('0').rstrip('.') or '0'
         except (TypeError, ValueError):
             pass
     return f'{q}{suffix}' if suffix else q

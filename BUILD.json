@@ -1,6 +1,6 @@
 {
   "version": "2026.11.21-036",
-  "builtAt": "2026-12-12T17:30:36.560799+00:00",
+  "builtAt": "2026-12-12T17:31:58.616391+00:00",
   "fileCount": 17,
   "files": {
     "VERSION": {
@@ -28,8 +28,8 @@
       "bytes": 312
     },
     "app/server.py": {
-      "sha256": "b54fca9e98f6034dcf1f1acc5f94312a127ff7884bccc6ec14596cc1b549fcf4",
-      "bytes": 366352
+      "sha256": "7d2b4eee831457b0cf54a4f006ba0e0e044f9e4d6099afbde9a9fdd1fb83f769",
+      "bytes": 366391
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
