@@ -1538,7 +1538,11 @@ def _journal_week_file(ts: datetime = None) -> Path:
 _TICKER_OPS_CACHE: Dict[str, Any] = {'at': 0.0, 'data': None}
 _TICKER_OPS_TTL = 5.0
 _TICKER_OPS_PER_TICKER = 5
-_TICKER_OP_KINDS = ('webhook', 'quick-order')
+# Summary kinds + per-destination kinds: multi-path split jobs write only
+# webhook-destination (route-level summary suppressed when subCount>1).
+_TICKER_OP_KINDS = (
+    'webhook', 'quick-order', 'webhook-destination', 'quick-order-destination',
+)
 _TICKER_OP_FAIL_STATUSES = {
     'error', 'execution_error', 'partial_error', 'invalid_json',
     'missing_fields', 'route_not_found',
@@ -1551,6 +1555,15 @@ def _op_status_class(status: Any) -> str:
         return 'skip'
     if s in _TICKER_OP_FAIL_STATUSES:
         return 'fail'
+    return 'ok'
+
+
+def _op_status_multi_class(status_text: str) -> str:
+    """Row/line tint for a (possibly multi-path) status string."""
+    if 'fail' in status_text:
+        return 'fail'
+    if 'skip' in status_text:
+        return 'skip'
     return 'ok'
 
 
@@ -1580,14 +1593,19 @@ def _op_qty_label(qty: Any, unit: Any) -> str:
 def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
     """Last N journal ops per ticker, newest first: [{t, op, q, s}].
 
-    Current-week journal only; kinds webhook/quick-order (one summary per
-    signal). Cached for a few seconds — admin render + cells API poll share it.
+    Current-week journal only. Entries of one signal (same ticker+time) are
+    grouped: multi-path routes show status per destination —
+    `alor:fail bingx:skip finam:fail`. Single-path keeps the bare class
+    (`ok`/`skip`/`fail`). Cached for a few seconds — admin render + cells API.
     """
     now = time.time()
     cache = _TICKER_OPS_CACHE
     if cache.get('data') is not None and now - float(cache.get('at') or 0) < _TICKER_OPS_TTL:
         return cache['data']
-    ordered: Dict[str, List[Dict[str, str]]] = {}
+    # (ticker, time) → [(entry, local_t), …] — one signal per key (split jobs
+    # share receivedAt). Chronological first-seen order preserved.
+    groups: Dict[tuple, List[tuple]] = {}
+    group_order: List[tuple] = []
     try:
         path = _journal_week_file()
         if path.exists():
@@ -1620,18 +1638,61 @@ def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
                         local_t = dt.astimezone().strftime('%H:%M:%S')
                     except Exception:
                         local_t = ts[11:19] if len(ts) >= 19 else ts
-                    op = _op_label(entry.get('side'), entry.get('details'))
-                    acond = str(entry.get('acond') or '').strip()
-                    if acond:
-                        op = f'{op}·{acond}'
-                    ordered.setdefault(ticker, []).append({
-                        't': local_t,
-                        'op': op,
-                        'q': _op_qty_label(entry.get('qty'), entry.get('qtyUnit')),
-                        's': _op_status_class(entry.get('status')),
-                    })
+                    key = (ticker, ts)
+                    if key not in groups:
+                        groups[key] = []
+                        group_order.append(key)
+                    groups[key].append((entry, local_t))
     except Exception:
-        ordered = {}
+        groups = {}
+        group_order = []
+    ordered: Dict[str, List[Dict[str, str]]] = {}
+    for key in group_order:
+        ticker, _ts = key
+        items = groups[key]
+        if not items:
+            continue
+        # Per-path statuses: destination records win over the route summary
+        # (summary may carry a single aggregate status for multi-path).
+        broker_status: Dict[str, str] = {}
+        for entry, _local_t in items:
+            kind = str(entry.get('kind') or '')
+            status_class = _op_status_class(entry.get('status'))
+            brokers = [str(b or '').strip() for b in (entry.get('brokers') or []) if str(b or '').strip()]
+            if kind in ('webhook-destination', 'quick-order-destination'):
+                b = brokers[0] if brokers else '?'
+                broker_status[b] = status_class
+            elif brokers and len(brokers) > 1:
+                for b in brokers:
+                    broker_status.setdefault(b, status_class)
+            elif brokers:
+                broker_status.setdefault(brokers[0], status_class)
+            elif not broker_status:
+                broker_status['?'] = status_class
+        if not broker_status:
+            continue
+        if len(broker_status) == 1:
+            status_text = next(iter(broker_status.values()))
+        else:
+            status_text = ' '.join(
+                f'{b}:{st}' for b, st in sorted(broker_status.items())
+            )
+        entry0, local_t = items[0]
+        op = _op_label(entry0.get('side'), entry0.get('details'))
+        acond = str(entry0.get('acond') or '').strip()
+        if acond:
+            op = f'{op}·{acond}'
+        qty_label = ''
+        for entry, _t in items:
+            qty_label = _op_qty_label(entry.get('qty'), entry.get('qtyUnit'))
+            if qty_label:
+                break
+        ordered.setdefault(ticker, []).append({
+            't': local_t,
+            'op': op,
+            'q': qty_label,
+            's': status_text,
+        })
     # Journal is chronological — keep the last N, expose newest first.
     out: Dict[str, List[Dict[str, str]]] = {}
     for ticker, items in ordered.items():
@@ -5219,11 +5280,14 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
 
         ops_for_ticker = ops_map.get(ticker) or []
         last_s = ops_for_ticker[0].get('s') if ops_for_ticker else ''
-        row_status_cls = ' row-op-skip' if last_s == 'skip' else (' row-op-fail' if last_s == 'fail' else '')
+        last_cls = _op_status_multi_class(last_s)
+        row_status_cls = ' row-op-skip' if last_cls == 'skip' else (' row-op-fail' if last_cls == 'fail' else '')
         mini_lines = []
         for op in ops_for_ticker[:5]:
-            ml_cls = {'fail': 'ml-fail', 'skip': 'ml-skip'}.get(str(op.get('s') or ''), 'ml-ok')
-            parts = ' '.join(x for x in (op.get('t'), op.get('op'), op.get('q'), op.get('s')) if x)
+            op_s = str(op.get('s') or '')
+            ml_cls = {'fail': 'ml-fail', 'skip': 'ml-skip'}.get(
+                _op_status_multi_class(op_s), 'ml-ok')
+            parts = ' '.join(x for x in (op.get('t'), op.get('op'), op.get('q'), op_s) if x)
             mini_lines.append(f"<div class='mini-log-line {ml_cls}'>{html.escape(parts)}</div>")
         mini_log_html = "<div class='mini-log'>" + (
             ''.join(mini_lines) or "<div class='mini-log-line ml-muted'>—</div>"
@@ -5954,15 +6018,18 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
             }}
             lines.forEach(function(op) {{
               const d = document.createElement('div');
-              d.className = 'mini-log-line ' + (op.s === 'fail' ? 'ml-fail' : (op.s === 'skip' ? 'ml-skip' : 'ml-ok'));
+              const s = String(op.s || '');
+              const cls = s.indexOf('fail') >= 0 ? 'ml-fail' : (s.indexOf('skip') >= 0 ? 'ml-skip' : 'ml-ok');
+              d.className = 'mini-log-line ' + cls;
               d.textContent = [op.t, op.op, op.q, op.s].filter(Boolean).join(' ');
               log.appendChild(d);
             }});
           }}
           const first = lines[0] || {{}};
+          const fs = String(first.s || '');
           row.classList.remove('row-op-skip', 'row-op-fail');
-          if (first.s === 'skip') row.classList.add('row-op-skip');
-          else if (first.s === 'fail') row.classList.add('row-op-fail');
+          if (fs.indexOf('fail') >= 0) row.classList.add('row-op-fail');
+          else if (fs.indexOf('skip') >= 0) row.classList.add('row-op-skip');
         }});
       }} catch (e) {{
       }}
