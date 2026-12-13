@@ -30,6 +30,7 @@ from execution import (
     smart_inc_effective_tal,
     smart_inc_effective_window,
     rf_smart_inc_window,
+    rf_price_outside_window,
     smart_inc_avg_tol_allowed,
     smart_inc_required_add_qty,
     smart_inc_open_qty,
@@ -202,6 +203,30 @@ class RfSmartIncWindowTest(unittest.TestCase):
         self.assertIsNone(rf_smart_inc_window({'tStep': 1.5}, {}))
         self.assertIsNone(rf_smart_inc_window({'tStep': 1.5, 'w_tal': 0}, {}))
         self.assertIsNone(rf_smart_inc_window(None, {'w_tal': 2}))
+
+
+class RfPriceWindowTest(unittest.TestCase):
+    """Current price vs LAST FILL (not average): inside → skip, outside → execute."""
+
+    def test_amd_finam_0800_case_must_skip(self):
+        # Live bug case: mark=425.97, last_fill=424.22, wind=10 → inside → skip
+        self.assertFalse(rf_price_outside_window(425.97, 424.22, 10.0))
+
+    def test_outside_window_executes(self):
+        self.assertTrue(rf_price_outside_window(425.97, 400.0, 10.0))
+        self.assertTrue(rf_price_outside_window(440.0, 424.22, 10.0))
+
+    def test_boundary_inside_or_equal_skips(self):
+        # gap == wind → inside (not strictly outside)
+        self.assertFalse(rf_price_outside_window(434.22, 424.22, 10.0))
+        self.assertTrue(rf_price_outside_window(434.23, 424.22, 10.0))
+
+    def test_fail_closed_on_missing_data(self):
+        self.assertFalse(rf_price_outside_window(None, 424.22, 10.0))
+        self.assertFalse(rf_price_outside_window(425.97, None, 10.0))
+        self.assertFalse(rf_price_outside_window(425.97, 424.22, None))
+        self.assertFalse(rf_price_outside_window('x', 424.22, 10.0))
+        self.assertFalse(rf_price_outside_window(0, 0, 10.0))
 
 
 class SmartIncAvgTolAllowedTest(unittest.TestCase):

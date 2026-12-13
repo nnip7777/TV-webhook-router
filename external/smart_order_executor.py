@@ -398,7 +398,13 @@ class SmartOrderExecutor:
         return None
 
     async def get_position_avg_and_mark(self, symbol: str, exchange: str):
-        """(avgPrice, markPrice, qty) for smart-inc window gate. mark from orderbook mid when position has no live price."""
+        """(avgPrice, markPrice, qty) — mark = CURRENT price (per-broker API).
+
+        Each venue has its own position schema — probe fields separately:
+        - Alor: avgPrice on position; mark from orderbook (no live price field).
+        - Finam: NO avg on position; mark = current_price.value.
+        avg may be None — RF window gate uses last_fill vs mark, not avg.
+        """
         avg = None
         mark = None
         qty = 0
@@ -412,9 +418,11 @@ class SmartOrderExecutor:
                 except Exception:
                     qty = 0
                 avg = self._pos_field(pos, 'avgPrice', 'averagePositionPrice', 'averagePrice', 'price')
-                mark = self._pos_field(pos, 'price', 'currentPrice', 'lastPrice', 'unrealisedPrice')
+                # Alor positions have no live mark — filled from orderbook below.
+                mark = self._pos_field(pos, 'currentPrice', 'lastPrice', 'price')
                 break
         else:
+            # Finam: quantity.value / current_price.value — NO average price field.
             account = await self.client.get_account()
             positions = list((account or {}).get('positions') or [])
             normalized_symbol = _normalize_finam_symbol(symbol, exchange).upper()
@@ -427,8 +435,8 @@ class SmartOrderExecutor:
                     qty = _to_int((pos.get('quantity') or {}).get('value'))
                 except Exception:
                     qty = 0
-                avg = self._pos_field(pos, 'averageTradePrice', 'averagePrice', 'avgPrice', 'price')
-                mark = self._pos_field(pos, 'price', 'currentPrice', 'lastPrice')
+                avg = self._pos_field(pos, 'averageTradePrice', 'averagePrice', 'avgPrice', 'average_price')
+                mark = self._pos_field(pos, 'current_price', 'currentPrice', 'price', 'lastPrice')
                 break
         if qty and not mark:
             try:
@@ -440,6 +448,36 @@ class SmartOrderExecutor:
             except Exception:
                 mark = None
         return avg, mark, qty
+
+    async def last_trade_price(self, symbol: str, exchange: str) -> Optional[float]:
+        """Most recent trade price for symbol on this broker (window anchor fallback)."""
+        try:
+            if self.broker == 'alor':
+                trades = await self.client.get_trades(_normalize_alor_exchange(exchange), limit=50)
+                rows = trades if isinstance(trades, list) else []
+            else:
+                from datetime import datetime, timezone, timedelta
+                end = datetime.now(timezone.utc)
+                start = end - timedelta(days=14)
+                rows = await self.client.get_account_trades(
+                    start.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    end.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                )
+            norm = str(symbol).strip().upper()
+            best_ts = ''
+            best_px = None
+            for t in rows or []:
+                ts = str(t.get('timestamp') or t.get('tradeDate') or '')
+                sym = str(t.get('symbol') or '').strip().upper()
+                if sym != norm and sym != _normalize_finam_symbol(symbol, exchange).upper():
+                    continue
+                px = self._pos_field(t, 'price')
+                if px and ts >= best_ts:
+                    best_ts = ts
+                    best_px = px
+            return best_px
+        except Exception:
+            return None
 
     async def get_orders_snapshot(self) -> List[Dict[str, Any]]:
         try:

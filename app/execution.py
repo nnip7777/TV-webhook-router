@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from analytics import (
     bars_since_last_fill,
     hours_since_last_fill,
+    last_fill_price,
     open_lot_entry_fees,
 )
 from bingx_adapter import BingXBroker
@@ -917,12 +918,31 @@ def load_smart_executor_module():
     return module
 
 
+def rf_price_outside_window(current: Any, anchor: Any, wind: Any) -> bool:
+    """True = execute (current outside window), False = skip (inside).
+
+    window = w_tal×tStep around ANCHOR (last fill price — NOT average).
+    Missing current/anchor/wind → False (fail-closed, no blind fill).
+    """
+    try:
+        c = float(current)
+        a = float(anchor)
+        w = float(wind)
+    except (TypeError, ValueError):
+        return False
+    if w <= 0 or c <= 0 or a <= 0:
+        return False
+    return abs(c - a) > w
+
+
 async def _rf_smart_inc_window_gate(module, destination: Dict[str, Any], payload: Dict[str, Any],
                                     target_direction: str, broker: str, symbol: str, exchange: str):
-    """alor/finam smart-inc: skip ADD only when |avg−mark| ≤ w_tal×tStep.
+    """alor/finam smart-inc: skip when CURRENT price is inside w_tal×tStep of LAST FILL.
 
-    No tal pull-to, no qty scaling — qty stays cell qty. Flat / close-opposite
-    always run. Fail-open (no avg/mark/window → execute).
+    Per-broker APIs differ (lesson): Finam has NO avg on position — use
+    current_price; anchor = last fill price (analytics, else exchange trades).
+    No tal pull, no qty scaling. Close-opposite always runs. Fail-closed:
+    smart-inc ADD without current price → skip (never blind-fill).
     """
     if not destination.get('smartInc'):
         return None
@@ -931,36 +951,15 @@ async def _rf_smart_inc_window_gate(module, destination: Dict[str, Any], payload
     wind = rf_smart_inc_window(destination, payload)
     if wind is None:
         return None
-    try:
-        cfg_path = module.ALOR_CONFIG_PATH
-        if broker == 'alor':
-            import json as _json
-            with open(cfg_path, 'r') as f:
-                cfg = _json.load(f)
-            client = module.AlorClient(cfg['refresh_token'], cfg['portfolio'], cfg.get('client_id', 'P095154'))
-        else:
-            if not module.FINAM_CONFIG.get('secret'):
-                return None
-            client = module.FinamClient(module.FINAM_CONFIG['secret'], module.FINAM_CONFIG['account_id'])
-        executor = module.SmartOrderExecutor(client, broker)
-        avg, mark, qty = await executor.get_position_avg_and_mark(symbol, exchange)
-        # Gate only same-direction ADD (mirror of bingx within_window).
-        if target_direction == 'long' and qty <= 0:
-            return None
-        if target_direction == 'short' and qty >= 0:
-            return None
-        if avg is None or mark is None:
-            return None
-        gap = abs(float(avg) - float(mark))
-        if gap > wind:
-            return None
+
+    def _skip(reason: str, mark, anchor, qty, gap):
         return {
             'broker': broker,
             'symbol': symbol,
             'exchange': exchange,
             'qty': destination.get('qty', payload.get('qty')),
             'skipped': True,
-            'skipReason': 'avg_within_window',
+            'skipReason': reason,
             'request': {
                 'ticker': symbol,
                 'side': destination.get('side', payload.get('side')),
@@ -970,31 +969,68 @@ async def _rf_smart_inc_window_gate(module, destination: Dict[str, Any], payload
                 'smartInc': {
                     'mode': 'rf_window',
                     'tStep': smart_inc_t_step(destination),
-                    'windMult': smart_inc_hook_mult(payload, 'w_tal'),
+                    'windMult': smart_inc_hook_mult(payload, 'w_tal') or destination.get('w_tal'),
                     'windTal': wind,
-                    'windGap': round(gap, 10),
-                    'windGate': 'within_window',
-                    'avgPrice': avg,
-                    'markPrice': mark,
+                    'windGap': gap,
+                    'windGate': 'within_window' if reason == 'avg_within_window' else reason,
+                    'currentPrice': mark,
+                    'lastFillPrice': anchor,
                     'posQty': qty,
-                    'reason': 'avg_within_window',
+                    'reason': reason,
                 },
             },
             'results': {
                 'skipped': True,
-                'reason': 'avg_within_window',
+                'reason': reason,
                 'smartInc': {
                     'mode': 'rf_window',
                     'windTal': wind,
-                    'windGap': round(gap, 10),
-                    'windGate': 'within_window',
-                    'avgPrice': avg,
-                    'markPrice': mark,
+                    'windGap': gap,
+                    'currentPrice': mark,
+                    'lastFillPrice': anchor,
                 },
             },
         }
-    except Exception:
+
+    try:
+        if broker == 'alor':
+            import json as _json
+            with open(module.ALOR_CONFIG_PATH, 'r') as f:
+                cfg = _json.load(f)
+            client = module.AlorClient(cfg['refresh_token'], cfg['portfolio'], cfg.get('client_id', 'P095154'))
+        else:
+            if not module.FINAM_CONFIG.get('secret'):
+                return None
+            client = module.FinamClient(module.FINAM_CONFIG['secret'], module.FINAM_CONFIG['account_id'])
+        executor = module.SmartOrderExecutor(client, broker)
+        _avg, mark, qty = await executor.get_position_avg_and_mark(symbol, exchange)
+
+        # Gate only same-direction ADD (close-opposite / flat open always run).
+        if target_direction == 'long' and qty <= 0:
+            return None
+        if target_direction == 'short' and qty >= 0:
+            return None
+
+        # Anchor: last fill price — local analytics first, else exchange trades.
+        anchor = last_fill_price(broker, symbol)
+        if anchor is None:
+            anchor = await executor.last_trade_price(symbol, exchange)
+
+        # Fail-closed: ADD + smart-inc but no CURRENT price → do not fill blind.
+        if mark is None:
+            return _skip('avg_within_window', None, anchor, qty, None)
+
+        if anchor is None:
+            # No fill history to compare — cannot prove outside window.
+            return _skip('avg_within_window', mark, None, qty, None)
+
+        gap = abs(float(mark) - float(anchor))
+        if not rf_price_outside_window(mark, anchor, wind):
+            return _skip('avg_within_window', mark, anchor, qty, round(gap, 10))
         return None
+    except Exception:
+        # Fail-closed on probe errors for ADD (money safety).
+        return _skip('avg_within_window', None, None, None, None)
 
 
 async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:

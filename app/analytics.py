@@ -1538,6 +1538,33 @@ def last_fill_observed_at(broker: str, symbol: str) -> str:
         conn.close()
 
 
+def last_fill_price(broker: str, symbol: str) -> float | None:
+    """Price of the most recent fill for (broker, symbol). None when no history.
+
+    RF smart-inc window anchor: |current − last_fill| vs w_tal×tStep.
+    """
+    broker = str(broker or '').strip().lower()
+    symbol = str(symbol or '').strip()
+    if not broker or not symbol:
+        return None
+    conn = _connect()
+    try:
+        row = conn.execute(
+            'SELECT price FROM fills WHERE broker=? AND symbol=? '
+            'ORDER BY observed_at DESC LIMIT 1',
+            (broker, symbol),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    try:
+        p = float(row[0])
+    except (TypeError, ValueError):
+        return None
+    return p if p > 0 else None
+
+
 def open_lot_entry_fees(broker: str, symbol: str, open_side: str = '') -> float:
     """Entry commissions still attached to open lots (already paid on open/add).
 

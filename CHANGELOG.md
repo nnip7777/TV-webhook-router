@@ -1,3 +1,6 @@
+## 2026.12.13-042
+- **CRITICAL fix: RF smart-inc window — текущая цена vs последний филл (не средняя):** Finam **не отдаёт avg** в позиции (`average_price` пустой) → гейт получал `avg=None` и **fail-open** пропустил ADD в 08:00 (alor skip, finam filled −2→−4). Теперь: **mark = текущая цена** (Finam `current_price.value`, Alor orderbook), **anchor = цена последнего филла** (analytics `last_fill_price`, fallback сделки биржи); `|mark−anchor| ≤ w_tal×tStep` → skip. **Fail-closed**: ADD без mark/anchor → skip, никогда не слепой fill. `rf_price_outside_window` unit-tested на кейсе 08:00 (425.97 vs 424.22, wind10 → skip). Урок: API каждой биржи проверять отдельно. 198 tests OK. Live: finam mark=425.97 → SKIP, alor → SKIP.
+
 ## 2026.12.13-041
 - **Мини-журнал: qty у RF-ног (alor/finam):** `_journal_order_qty` читает `request.quantity` (workspace executor) и cell `qty` — раньше RF-записи писались с `qty=null` и `requestSize=contracts` без числа. Read-fallback также парсит `"quantity":N` из details — старые строки сразу показывают `1c`/`2c`. `_qty_with_unit` не пишет голый unit. Пример: `10:00:10 2s·as_05 1c alor:ok` / `15u bingx:skip` / `2c finam:ok`. 194 tests OK.
 
