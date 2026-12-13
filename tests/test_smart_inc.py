@@ -1458,18 +1458,21 @@ class TickerOpsTest(unittest.TestCase):
         self.assertEqual(ccc[-1]['q'], '3u')
 
     def test_multi_path_status_per_destination(self):
-        """Split multi-path signal (same time) → one line with status per path."""
+        """Split multi-path signal → one line PER path (own qty, no aggregate)."""
         ts = '2026-12-09T12:00:00+00:00'
         entries = [
             {'time': ts, 'kind': 'webhook-destination', 'ticker': 'AMD',
-             'side': '2short', 'qty': None, 'qtyUnit': '', 'status': 'execution_error',
-             'brokers': ['alor'], 'details': 'error: session'},
+             'side': '2short', 'qty': None, 'qtyUnit': '',
+             'status': 'execution_error', 'brokers': ['alor'],
+             'details': 'error: session | requestSize=1 contracts'},
             {'time': ts, 'kind': 'webhook-destination', 'ticker': 'AMD',
-             'side': '2short', 'qty': 15, 'qtyUnit': 'usdt', 'status': 'skipped',
-             'brokers': ['bingx'], 'details': 'skip: gap'},
+             'side': '2short', 'qty': 15, 'qtyUnit': 'usdt',
+             'status': 'skipped', 'brokers': ['bingx'],
+             'details': 'skip: gap | requestSize=15 usdt'},
             {'time': ts, 'kind': 'webhook-destination', 'ticker': 'AMD',
-             'side': '2short', 'qty': None, 'qtyUnit': '', 'status': 'execution_error',
-             'brokers': ['finam'], 'details': 'error: session'},
+             'side': '2short', 'qty': None, 'qtyUnit': '',
+             'status': 'execution_error', 'brokers': ['finam'],
+             'details': 'error: session | requestSize=2 contracts'},
         ]
         with self._path.open('a') as fh:
             for e in entries:
@@ -1478,13 +1481,32 @@ class TickerOpsTest(unittest.TestCase):
         self._server._TICKER_OPS_CACHE['at'] = 0.0
         ops = self._server._ticker_ops()
         amd = ops['AMD']
-        self.assertEqual(len(amd), 1, 'one signal = one mini-journal line')
-        self.assertEqual(
-            amd[0]['s'],
-            'alor:fail bingx:skip finam:fail',
-        )
-        self.assertEqual(amd[0]['op'], '2s')
-        self.assertEqual(amd[0]['q'], '15u')
+        self.assertEqual(len(amd), 3, 'one path = one mini-journal line')
+        self.assertEqual(amd[0]['s'], 'alor:fail')
+        self.assertEqual(amd[0]['q'], '1c')
+        self.assertEqual(amd[1]['s'], 'bingx:skip')
+        self.assertEqual(amd[1]['q'], '15u')
+        self.assertEqual(amd[2]['s'], 'finam:fail')
+        self.assertEqual(amd[2]['q'], '2c')
+        for line in amd:
+            self.assertEqual(line['op'], '2s')
+            self.assertTrue(line['t'], 'time label present')
+            self.assertNotIn(' ', line['s'])
+
+    def test_qty_fallback_from_request_size_details(self):
+        ts = '2026-12-09T14:00:00+00:00'
+        with self._path.open('a') as fh:
+            fh.write(self._json.dumps({
+                'time': ts, 'kind': 'webhook-destination', 'ticker': 'EEE',
+                'side': '2long', 'qty': None, 'qtyUnit': '',
+                'status': 'execution_error', 'brokers': ['finam'],
+                'details': 'error: x | requestSize=3 contracts | payload={}',
+            }) + '\n')
+        self._server._TICKER_OPS_CACHE['data'] = None
+        self._server._TICKER_OPS_CACHE['at'] = 0.0
+        ops = self._server._ticker_ops()
+        self.assertEqual(ops['EEE'][0]['q'], '3c')
+        self.assertEqual(ops['EEE'][0]['s'], 'fail')  # single path → bare
 
     def test_single_path_destination_keeps_bare_status(self):
         ts = '2026-12-09T13:00:00+00:00'

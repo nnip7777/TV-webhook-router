@@ -1590,13 +1590,44 @@ def _op_qty_label(qty: Any, unit: Any) -> str:
     return f'{q}{suffix}' if suffix else q
 
 
+_REQUEST_SIZE_RE = re.compile(
+    r'requestSize=(\d+(?:\.\d+)?)\s*(usdt|contracts)', re.IGNORECASE)
+
+
+def _op_qty_from_details(details: Any) -> str:
+    """Fallback qty from journal details: `requestSize=2 contracts` → `2c`."""
+    m = _REQUEST_SIZE_RE.search(str(details or ''))
+    if not m:
+        return ''
+    return _op_qty_label(m.group(1), m.group(2).lower())
+
+
+def _op_line(entry: Dict[str, Any], local_t: str, broker: str = '') -> Dict[str, str]:
+    """One mini-journal line = one path. No aggregate status/qty across paths."""
+    op = _op_label(entry.get('side'), entry.get('details'))
+    acond = str(entry.get('acond') or '').strip()
+    if acond:
+        op = f'{op}·{acond}'
+    qty_label = _op_qty_label(entry.get('qty'), entry.get('qtyUnit'))
+    if not qty_label:
+        qty_label = _op_qty_from_details(entry.get('details'))
+    status_class = _op_status_class(entry.get('status'))
+    return {
+        't': local_t,
+        'op': op,
+        'q': qty_label,
+        's': f'{broker}:{status_class}' if broker else status_class,
+    }
+
+
 def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
     """Last N journal ops per ticker, newest first: [{t, op, q, s}].
 
-    Current-week journal only. Entries of one signal (same ticker+time) are
-    grouped: multi-path routes show status per destination —
-    `alor:fail bingx:skip finam:fail`. Single-path keeps the bare class
-    (`ok`/`skip`/`fail`). Cached for a few seconds — admin render + cells API.
+    Current-week journal only. One signal (same ticker+time) expands to
+    **one line per destination path** — each with its own qty and
+    `broker:status` (no aggregate «average temp» line). Single-path keeps the
+    bare class (`ok`/`skip`/`fail`). Limit = N signals (groups), applied
+    before expand. Cached — admin render + cells API share it.
     """
     now = time.time()
     cache = _TICKER_OPS_CACHE
@@ -1646,57 +1677,53 @@ def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
     except Exception:
         groups = {}
         group_order = []
-    ordered: Dict[str, List[Dict[str, str]]] = {}
+    # Per-ticker list of *signals* (each signal = list of path-lines).
+    signals: Dict[str, List[List[Dict[str, str]]]] = {}
     for key in group_order:
         ticker, _ts = key
         items = groups[key]
         if not items:
             continue
-        # Per-path statuses: destination records win over the route summary
-        # (summary may carry a single aggregate status for multi-path).
-        broker_status: Dict[str, str] = {}
-        for entry, _local_t in items:
+        # Destination records win over the route summary (one record per path).
+        by_broker: Dict[str, Dict[str, Any]] = {}
+        summary_entry: Optional[tuple] = None
+        for entry, local_t in items:
             kind = str(entry.get('kind') or '')
-            status_class = _op_status_class(entry.get('status'))
             brokers = [str(b or '').strip() for b in (entry.get('brokers') or []) if str(b or '').strip()]
             if kind in ('webhook-destination', 'quick-order-destination'):
                 b = brokers[0] if brokers else '?'
-                broker_status[b] = status_class
-            elif brokers and len(brokers) > 1:
-                for b in brokers:
-                    broker_status.setdefault(b, status_class)
-            elif brokers:
-                broker_status.setdefault(brokers[0], status_class)
-            elif not broker_status:
-                broker_status['?'] = status_class
-        if not broker_status:
-            continue
-        if len(broker_status) == 1:
-            status_text = next(iter(broker_status.values()))
+                # Later final status overwrites earlier (same broker).
+                by_broker[b] = (entry, local_t)
+            elif summary_entry is None:
+                summary_entry = (entry, local_t, brokers)
+        if by_broker:
+            multi = len(by_broker) > 1
+            path_lines = []
+            for b in sorted(by_broker.keys()):
+                entry, local_t = by_broker[b]
+                path_lines.append(_op_line(entry, local_t, broker=b if multi else ''))
+        elif summary_entry is not None:
+            entry, local_t, brokers = summary_entry
+            multi = len(brokers) > 1
+            if multi:
+                # Summary-only multi (rare): one line per broker named in the
+                # summary, same entry/qty — still no joined status string.
+                path_lines = [
+                    _op_line(entry, local_t, broker=b) for b in sorted(brokers)
+                ] or [_op_line(entry, local_t)]
+            else:
+                path_lines = [_op_line(entry, local_t)]
         else:
-            status_text = ' '.join(
-                f'{b}:{st}' for b, st in sorted(broker_status.items())
-            )
-        entry0, local_t = items[0]
-        op = _op_label(entry0.get('side'), entry0.get('details'))
-        acond = str(entry0.get('acond') or '').strip()
-        if acond:
-            op = f'{op}·{acond}'
-        qty_label = ''
-        for entry, _t in items:
-            qty_label = _op_qty_label(entry.get('qty'), entry.get('qtyUnit'))
-            if qty_label:
-                break
-        ordered.setdefault(ticker, []).append({
-            't': local_t,
-            'op': op,
-            'q': qty_label,
-            's': status_text,
-        })
-    # Journal is chronological — keep the last N, expose newest first.
+            continue
+        signals.setdefault(ticker, []).append(path_lines)
+    # Keep the last N signals (groups), expose newest first; expand paths after.
     out: Dict[str, List[Dict[str, str]]] = {}
-    for ticker, items in ordered.items():
-        out[ticker] = list(reversed(items[-_TICKER_OPS_PER_TICKER:]))
+    for ticker, sig_list in signals.items():
+        recent = sig_list[-_TICKER_OPS_PER_TICKER:]
+        flat: List[Dict[str, str]] = []
+        for path_lines in reversed(recent):
+            flat.extend(path_lines)
+        out[ticker] = flat
     cache['at'] = now
     cache['data'] = out
     return out
@@ -5279,11 +5306,20 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         )
 
         ops_for_ticker = ops_map.get(ticker) or []
-        last_s = ops_for_ticker[0].get('s') if ops_for_ticker else ''
-        last_cls = _op_status_multi_class(last_s)
-        row_status_cls = ' row-op-skip' if last_cls == 'skip' else (' row-op-fail' if last_cls == 'fail' else '')
+        # One line per path — show up to 15 (5 signals × ~3 paths).
+        ops_shown = ops_for_ticker[:15]
+        # Row tint from any shown path (not only the first): fail > skip.
+        row_cls = 'ok'
+        for op in ops_shown:
+            c = _op_status_multi_class(str(op.get('s') or ''))
+            if c == 'fail':
+                row_cls = 'fail'
+                break
+            if c == 'skip':
+                row_cls = 'skip'
+        row_status_cls = ' row-op-skip' if row_cls == 'skip' else (' row-op-fail' if row_cls == 'fail' else '')
         mini_lines = []
-        for op in ops_for_ticker[:5]:
+        for op in ops_shown:
             op_s = str(op.get('s') or '')
             ml_cls = {'fail': 'ml-fail', 'skip': 'ml-skip'}.get(
                 _op_status_multi_class(op_s), 'ml-ok')
@@ -6006,8 +6042,9 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         Object.keys(ops).forEach(function(ticker) {{
           const row = document.querySelector(`.mapping-row[data-ticker="${{ticker}}"]`);
           if (!row) return;
-          const lines = (ops[ticker] || []).slice(0, 5);
+          const lines = (ops[ticker] || []).slice(0, 15);
           const log = row.querySelector('.mini-log');
+          let worst = 'ok';
           if (log) {{
             log.textContent = '';
             if (!lines.length) {{
@@ -6020,16 +6057,16 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
               const d = document.createElement('div');
               const s = String(op.s || '');
               const cls = s.indexOf('fail') >= 0 ? 'ml-fail' : (s.indexOf('skip') >= 0 ? 'ml-skip' : 'ml-ok');
+              if (cls === 'ml-fail') worst = 'fail';
+              else if (cls === 'ml-skip' && worst !== 'fail') worst = 'skip';
               d.className = 'mini-log-line ' + cls;
               d.textContent = [op.t, op.op, op.q, op.s].filter(Boolean).join(' ');
               log.appendChild(d);
             }});
           }}
-          const first = lines[0] || {{}};
-          const fs = String(first.s || '');
           row.classList.remove('row-op-skip', 'row-op-fail');
-          if (fs.indexOf('fail') >= 0) row.classList.add('row-op-fail');
-          else if (fs.indexOf('skip') >= 0) row.classList.add('row-op-skip');
+          if (worst === 'fail') row.classList.add('row-op-fail');
+          else if (worst === 'skip') row.classList.add('row-op-skip');
         }});
       }} catch (e) {{
       }}
