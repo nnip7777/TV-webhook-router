@@ -5307,17 +5307,8 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
 
         ops_for_ticker = ops_map.get(ticker) or []
         # One line per path — show up to 15 (5 signals × ~3 paths).
+        # Each line is tinted by ITS OWN status only (no row-level aggregate).
         ops_shown = ops_for_ticker[:15]
-        # Row tint from any shown path (not only the first): fail > skip.
-        row_cls = 'ok'
-        for op in ops_shown:
-            c = _op_status_multi_class(str(op.get('s') or ''))
-            if c == 'fail':
-                row_cls = 'fail'
-                break
-            if c == 'skip':
-                row_cls = 'skip'
-        row_status_cls = ' row-op-skip' if row_cls == 'skip' else (' row-op-fail' if row_cls == 'fail' else '')
         mini_lines = []
         for op in ops_shown:
             op_s = str(op.get('s') or '')
@@ -5330,7 +5321,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         ) + "</div>"
 
         rows.append(
-            '<tr class="mapping-row' + row_status_cls + '" data-ticker="' + html.escape(ticker) + '">'
+            '<tr class="mapping-row" data-ticker="' + html.escape(ticker) + '">'
             f"<td class='save-cell'><button type='submit' class='row-save row-save-inline' data-row-save disabled>Save</button></td>"
             f"<td class='ticker-cell'><input type='hidden' name='ticker' value='{html.escape(ticker)}'>"
             f"<div class='ticker-line'><code>{html.escape(ticker)}</code>"
@@ -5382,8 +5373,6 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     .ml-fail {{ color: #fca5a5; }}
     .ml-skip {{ color: #fde68a; }}
     .ml-muted {{ color: #6b7280; }}
-    .mapping-row.row-op-skip td {{ background: rgba(234, 179, 8, 0.10); }}
-    .mapping-row.row-op-fail td {{ background: rgba(239, 68, 68, 0.08); }}
     .route-src-input {{ width:52px; min-width:52px; flex:0 0 auto; padding:3px 4px; font-size:11px; }}
     .broker-head {{ font-size: 12px; }}
     .broker-title {{ display:flex; align-items:center; justify-content:center; gap:6px; }}
@@ -6037,14 +6026,13 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         if (bf && data.build && data.build.text && bf.textContent.trim() !== data.build.text) {{
           bf.textContent = data.build.text;
         }}
-        // Ticker mini-journal + row status tint (skip=yellow, fail=red).
+        // Ticker mini-journal — each path line tinted by its own status only.
         const ops = data.ops || {{}};
         Object.keys(ops).forEach(function(ticker) {{
           const row = document.querySelector(`.mapping-row[data-ticker="${{ticker}}"]`);
           if (!row) return;
           const lines = (ops[ticker] || []).slice(0, 15);
           const log = row.querySelector('.mini-log');
-          let worst = 'ok';
           if (log) {{
             log.textContent = '';
             if (!lines.length) {{
@@ -6057,16 +6045,11 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
               const d = document.createElement('div');
               const s = String(op.s || '');
               const cls = s.indexOf('fail') >= 0 ? 'ml-fail' : (s.indexOf('skip') >= 0 ? 'ml-skip' : 'ml-ok');
-              if (cls === 'ml-fail') worst = 'fail';
-              else if (cls === 'ml-skip' && worst !== 'fail') worst = 'skip';
               d.className = 'mini-log-line ' + cls;
               d.textContent = [op.t, op.op, op.q, op.s].filter(Boolean).join(' ');
               log.appendChild(d);
             }});
           }}
-          row.classList.remove('row-op-skip', 'row-op-fail');
-          if (worst === 'fail') row.classList.add('row-op-fail');
-          else if (worst === 'skip') row.classList.add('row-op-skip');
         }});
       }} catch (e) {{
       }}
