@@ -235,10 +235,10 @@
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
-          "tStep": 0.0015,
-          "tal": 2.0,
-          "w_tal": 3.0,
-          "Wind_tal": 3.0,
+          "tStep": 0.001,
+          "tal": 5.0,
+          "w_tal": 5.0,
+          "Wind_tal": 5.0,
           "smartIncTf": 5,
           "qty": 7,
           "qtyKind": "contracts",
@@ -246,7 +246,7 @@
         }
       ],
       "uiCreatedAt": "2026-11-02T12:52:17.594310Z",
-      "uiUpdatedAt": "2026-12-11T12:06:09.170392Z"
+      "uiUpdatedAt": "2026-12-12T06:37:03.219766Z"
     },
     {
       "id": "ui-ff1",
@@ -379,9 +379,9 @@
           "limit": 2000.0,
           "smartInc": true,
           "tStep": 2.0,
-          "tal": 2.0,
-          "w_tal": 3.0,
-          "Wind_tal": 3.0,
+          "tal": 5.0,
+          "w_tal": 6.0,
+          "Wind_tal": 6.0,
           "smartIncTf": 60,
           "qty": 15,
           "qtyKind": "contracts",
@@ -491,10 +491,10 @@
           "cross": true,
           "limit": 2000.0,
           "smartInc": true,
-          "tStep": 1.0,
+          "tStep": 2.0,
           "tal": 2.0,
-          "w_tal": 3.0,
-          "Wind_tal": 3.0,
+          "w_tal": 5.0,
+          "Wind_tal": 5.0,
           "smartIncTf": 60,
           "qty": 15,
           "qtyKind": "contracts",
@@ -507,13 +507,13 @@
           "qtyMode": "fixed",
           "broker": "finam",
           "symbol": "AMDF@RTSX",
-          "qty": 1,
+          "qty": 2,
           "qtyKind": "contracts",
           "sideMode": "sign"
         }
       ],
       "uiCreatedAt": "2026-12-09T13:41:45.693009Z",
-      "uiUpdatedAt": "2026-12-11T14:38:42.466760Z"
+      "uiUpdatedAt": "2026-12-13T06:27:37.913837Z"
     }
   ],
   "brokers": {
