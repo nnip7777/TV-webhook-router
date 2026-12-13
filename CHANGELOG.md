@@ -1,3 +1,6 @@
+## 2026.12.13-041
+- **Мини-журнал: qty у RF-ног (alor/finam):** `_journal_order_qty` читает `request.quantity` (workspace executor) и cell `qty` — раньше RF-записи писались с `qty=null` и `requestSize=contracts` без числа. Read-fallback также парсит `"quantity":N` из details — старые строки сразу показывают `1c`/`2c`. `_qty_with_unit` не пишет голый unit. Пример: `10:00:10 2s·as_05 1c alor:ok` / `15u bingx:skip` / `2c finam:ok`. 194 tests OK.
+
 ## 2026.12.13-040
 - **smart-inc для alor/finam (крыжик + tStep + w_tal), только gate без подтягивания:** в ячейках RF появился checkbox smart-inc и редактируемые **tStep** / **w_tal**. Правило: при включённом smart-inc **add** выполняется только если `|avg−mark| > w_tal×tStep`, иначе skip `avg_within_window`. **Без** подтягивания до tal, **без** масштабирования qty — qty всегда из ячейки. Hook `w_tal` перекрывает ячейку; flat / close-opposite не гейтятся; без tStep или w — gate off. UI/persist: `server.py` (alor/finam строка smart-inc), gate: `execution._rf_smart_inc_window_gate` + `rf_smart_inc_window`, позиция/avg: `SmartOrderExecutor.get_position_avg_and_mark` (Alor `avgPrice`, mark из стакана). 194 tests OK.
 

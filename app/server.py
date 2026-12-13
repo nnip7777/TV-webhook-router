@@ -1592,14 +1592,30 @@ def _op_qty_label(qty: Any, unit: Any) -> str:
 
 _REQUEST_SIZE_RE = re.compile(
     r'requestSize=(\d+(?:\.\d+)?)\s*(usdt|contracts)', re.IGNORECASE)
+_REQUEST_QTY_RE = re.compile(r'"quantity":\s*(\d+(?:\.\d+)?)')
+_REQUEST_QTY_KIND_RE = re.compile(r'"qtyKind":\s*"(\w+)"')
 
 
 def _op_qty_from_details(details: Any) -> str:
-    """Fallback qty from journal details: `requestSize=2 contracts` → `2c`."""
-    m = _REQUEST_SIZE_RE.search(str(details or ''))
-    if not m:
-        return ''
-    return _op_qty_label(m.group(1), m.group(2).lower())
+    """Fallback qty from journal details.
+
+    Prefer `requestSize=2 contracts`; else RF request JSON `"quantity":2`
+    (+ contracts default for RF-style sizingBasis).
+    """
+    text = str(details or '')
+    m = _REQUEST_SIZE_RE.search(text)
+    if m:
+        return _op_qty_label(m.group(1), m.group(2).lower())
+    m = _REQUEST_QTY_RE.search(text)
+    if m:
+        unit = 'contracts'
+        mk = _REQUEST_QTY_KIND_RE.search(text)
+        if mk:
+            unit = mk.group(1).lower()
+        elif 'open=usdt' in text or 'target-direction(close=contracts, open=usdt)' in text:
+            unit = 'usdt'
+        return _op_qty_label(m.group(1), unit)
+    return ''
 
 
 def _op_line(entry: Dict[str, Any], local_t: str, broker: str = '') -> Dict[str, str]:
@@ -2971,17 +2987,37 @@ def _payload_qty_unit(payload: Dict[str, Any]) -> str:
 
 
 def _journal_order_qty(dest: Dict[str, Any], payload: Dict[str, Any]) -> tuple:
-    """Real order size from dest.request (post smartInc), else payload qty.
+    """Real order size from dest.request (post smartInc), else cell qty, else payload.
 
     Returns (qty, unit). TV payloads carry qty=1 as a flag; the wire size lives
-    in request.qty + request.qtyKind (e.g. 200 usdt / 0.002 contracts).
+    in request.qty / request.quantity (RF workspace) + unit. RF cell qty is the
+    operation size (smart-inc does not scale RF).
     """
     if not isinstance(dest, dict):
         dest = {}
     req = dest.get('request') or {}
     raw = req.get('qty')
+    if raw in (None, ''):
+        # RF workspace executor: {'quantity': N, 'signalMode': ...} — no 'qty'.
+        raw = req.get('quantity')
+    unit_src = req if raw not in (None, '') else {}
+    if raw in (None, ''):
+        raw = dest.get('qty')
+        unit_src = dest
     if raw not in (None, ''):
-        unit = _request_qty_unit(req) or _payload_qty_unit(payload)
+        if unit_src is req:
+            unit = _request_qty_unit(req) or _payload_qty_unit(payload)
+        else:
+            unit = str(unit_src.get('qtyKind') or unit_src.get('sizeKind') or '').strip().lower()
+            if not unit:
+                unit = _request_qty_unit(req) or _payload_qty_unit(payload)
+            # RF default wire unit is contracts when qtyKind missing.
+            broker = str(dest.get('broker') or req.get('broker') or '').strip().lower()
+            if broker in ('alor', 'finam', 'schwab') and unit == 'usdt' and not (
+                    unit_src.get('qtyKind') or req.get('qtyKind')):
+                # cell may store usdt kind only for crypto — RF cell is contracts
+                if str(dest.get('qtyKind') or '').strip().lower() in ('', 'contracts'):
+                    unit = 'contracts'
         try:
             f = float(raw)
             qty: Any = int(f) if f.is_integer() else f
@@ -3025,16 +3061,22 @@ def _request_sizing_basis(request: Dict[str, Any]) -> str:
 def _qty_with_unit(value: Any, unit: str) -> str:
     text = str(value if value is not None else '').strip()
     unit_text = str(unit or '').strip()
-    if text and unit_text:
+    if not text:
+        # Never emit a bare unit ("requestSize=contracts" without a number).
+        return ''
+    if unit_text:
         return f'{text} {unit_text}'
-    return text or unit_text
+    return text
 
 
 def _journal_units_hint(request_like: Dict[str, Any], symbol: str = '') -> str:
     if not isinstance(request_like, dict):
         return ''
     parts = []
-    request_size = _qty_with_unit(request_like.get('qty'), _request_qty_unit(request_like))
+    raw_qty = request_like.get('qty')
+    if raw_qty in (None, ''):
+        raw_qty = request_like.get('quantity')
+    request_size = _qty_with_unit(raw_qty, _request_qty_unit(request_like))
     if request_size:
         parts.append(f'requestSize={request_size}')
     sizing_basis = _request_sizing_basis(request_like)
