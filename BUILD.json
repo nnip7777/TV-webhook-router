@@ -1,15 +1,15 @@
 {
-  "version": "2026.12.13-039",
-  "builtAt": "2026-12-13T07:08:07.736890+00:00",
+  "version": "2026.12.13-040",
+  "builtAt": "2026-12-13T07:24:38.334560+00:00",
   "fileCount": 17,
   "files": {
     "VERSION": {
-      "sha256": "be3a6ed5a30dec36bbc87f73a6e0c61af6e79d694684298eefccc444f5958b8c",
+      "sha256": "1b3db9efcd23dce79c65855d19b9b9f73715ba42f07cc85c66dbe45c4f1c3c73",
       "bytes": 15
     },
     "CHANGELOG.md": {
-      "sha256": "0bfc96c607c7fa573f09010df86c7cb252c414febea9afbb841516d1857389c4",
-      "bytes": 74967
+      "sha256": "7577ac8dd47b048a48cbce7b95ff17359dd1fb0c583f9fff8eefc1cdc852e8b7",
+      "bytes": 75907
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
@@ -28,8 +28,8 @@
       "bytes": 312
     },
     "app/server.py": {
-      "sha256": "a9a6a02506dbca3cf4d528b3f27ebf9b6695161b846e49e927eb900312fe4af8",
-      "bytes": 369857
+      "sha256": "e87a9bf97c1801e0798e4fa71b5c8da6ef2ba21981663d0cca5f973df4d2b1ad",
+      "bytes": 372306
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
@@ -40,8 +40,8 @@
       "bytes": 135438
     },
     "app/execution.py": {
-      "sha256": "65671b9e23b7380ae1f5ea388ad204e20ae944bc23a1ff9334c4e62a90a49018",
-      "bytes": 224008
+      "sha256": "da2827a11568f77d2cb1439bcec4ae2ec2c7f61968cad6f2e1cc22f5d11ee95d",
+      "bytes": 228417
     },
     "app/bybit_adapter.py": {
       "sha256": "124e1d75482f0ed36fd850cb7e0856c4ea16a2b25d94e993fc4ad7d3e10afa50",
@@ -60,8 +60,8 @@
       "bytes": 3646
     },
     "external/smart_order_executor.py": {
-      "sha256": "9afe4e403d45f7319d728ad75c833545dad3c8b0fe9469f37a866491df038e88",
-      "bytes": 33925
+      "sha256": "c561ee91e553c90a580064286684c678ab2c0ffcbbc81308ebab9bf95e3453f3",
+      "bytes": 35791
     },
     "scripts/bingx_split_tunnel_macos.sh": {
       "sha256": "e7743988f6ea856d0f6a635d261daccefd347289371e67a306a507d35e719486",

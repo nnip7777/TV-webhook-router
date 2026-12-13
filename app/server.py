@@ -3390,7 +3390,10 @@ def _build_destination_for_broker(config: Dict[str, Any], broker_name: str, tick
             except Exception:
                 pass
 
-    if broker_name in ('bingx', 'bybit') and options.get('smartInc'):
+    # smartInc gate fields: bingx/bybit full set; alor/finam = checkbox + tStep + w_tal only
+    # (RF has no tal pull / bars scaling — window gate only, qty stays cell qty).
+    _si_brokers = ('bingx', 'bybit', 'alor', 'finam')
+    if broker_name in _si_brokers and options.get('smartInc'):
         destination['smartInc'] = True
         # Optional avg-price tolerance for add-to-position (absolute price units).
         # e.g. gas 0.01, gold XAU 10. Empty = bars-multiplier only.
@@ -3412,6 +3415,7 @@ def _build_destination_for_broker(config: Dict[str, Any], broker_name: str, tick
             except Exception:
                 pass
         # Informational last multipliers from hook (not used as gate source).
+        # For RF, cell w_tal is the gate multiplier when hook omits w_tal.
         for _info_key in ('tal', 'w_tal', 'Wind_tal'):
             _raw = str(options.get(_info_key, '')).strip().replace('%', '')
             if _raw:
@@ -3421,15 +3425,37 @@ def _build_destination_for_broker(config: Dict[str, Any], broker_name: str, tick
                         destination[_info_key] = _v
                 except Exception:
                     pass
-        # Per-cell TF for smart-inc bars (minutes: 1,5,8,10,15,20,60,280,1440).
-        tf_raw = str(options.get('smartIncTf', '')).strip()
-        if tf_raw:
-            try:
-                tf_val = int(float(tf_raw))
-                if tf_val in (1, 5, 8, 10, 15, 20, 60, 280, 1440):
-                    destination['smartIncTf'] = tf_val
-            except Exception:
-                pass
+        # Per-cell TF for smart-inc bars (minutes: 1,5,8,10,15,20,60,280,1440) — crypto only.
+        if broker_name in ('bingx', 'bybit'):
+            tf_raw = str(options.get('smartIncTf', '')).strip()
+            if tf_raw:
+                try:
+                    tf_val = int(float(tf_raw))
+                    if tf_val in (1, 5, 8, 10, 15, 20, 60, 280, 1440):
+                        destination['smartIncTf'] = tf_val
+                except Exception:
+                    pass
+    elif broker_name in ('alor', 'finam'):
+        # Explicit off clears the flag so unchecking sticks.
+        destination['smartInc'] = bool(options.get('smartInc'))
+        if destination.get('smartInc'):
+            tstep_raw = str(options.get('tStep', '')).strip().replace('%', '')
+            if tstep_raw:
+                try:
+                    tstep_val = float(tstep_raw)
+                    if tstep_val > 0:
+                        destination['tStep'] = tstep_val
+                except Exception:
+                    pass
+            for _info_key in ('w_tal', 'Wind_tal'):
+                _raw = str(options.get(_info_key, '')).strip().replace('%', '')
+                if _raw:
+                    try:
+                        _v = float(_raw)
+                        if _v > 0:
+                            destination[_info_key] = _v
+                    except Exception:
+                        pass
 
     qty_raw = str(options.get('qty', '')).strip()
     if qty_raw:
@@ -5230,18 +5256,32 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
                 for v, lab in _tf_opts
             )
             # Row2: smart-inc + TF + tal/w_tal info (narrow readonly).
-            smart_inc_line = (
-                f"<div class='quick-line' style='padding-left:8px;'>"
-                f"<label class='checkline-inline'><input type='checkbox' name='smartInc|{html.escape(ticker)}|{html.escape(broker_name)}' {smart_inc_checked}><span class='muted'>smart-inc</span></label>"
-                f"<span class='muted' style='flex:0 0 auto;'>×</span>"
-                f"<select name='smartIncTf|{html.escape(ticker)}|{html.escape(broker_name)}' class='mini-input quick-qty' style='width:52px; flex:0 0 52px;'>{_tf_select}</select>"
-                f"<span class='muted' style='flex:0 0 auto; margin-left:2px;'>tal</span>"
-                f"<input {_px_ro} name='tal|{html.escape(ticker)}|{html.escape(broker_name)}' value='{tal_info_value}' placeholder='—'>"
-                f"<span class='muted' style='flex:0 0 auto;'>w</span>"
-                f"<input {_px_ro} name='w_tal|{html.escape(ticker)}|{html.escape(broker_name)}' value='{wind_info_value}' placeholder='—'>"
-                f"</div>"
-                if broker_name in ('bingx', 'bybit') else ''
-            )
+            # Crypto (bingx/bybit): TF select + readonly tal/w from hook.
+            # RF (alor/finam): checkbox + editable tStep + w_tal (window gate only).
+            if broker_name in ('bingx', 'bybit'):
+                smart_inc_line = (
+                    f"<div class='quick-line' style='padding-left:8px;'>"
+                    f"<label class='checkline-inline'><input type='checkbox' name='smartInc|{html.escape(ticker)}|{html.escape(broker_name)}' {smart_inc_checked}><span class='muted'>smart-inc</span></label>"
+                    f"<span class='muted' style='flex:0 0 auto;'>×</span>"
+                    f"<select name='smartIncTf|{html.escape(ticker)}|{html.escape(broker_name)}' class='mini-input quick-qty' style='width:52px; flex:0 0 52px;'>{_tf_select}</select>"
+                    f"<span class='muted' style='flex:0 0 auto; margin-left:2px;'>tal</span>"
+                    f"<input {_px_ro} name='tal|{html.escape(ticker)}|{html.escape(broker_name)}' value='{tal_info_value}' placeholder='—'>"
+                    f"<span class='muted' style='flex:0 0 auto;'>w</span>"
+                    f"<input {_px_ro} name='w_tal|{html.escape(ticker)}|{html.escape(broker_name)}' value='{wind_info_value}' placeholder='—'>"
+                    f"</div>"
+                )
+            elif broker_name in ('alor', 'finam'):
+                smart_inc_line = (
+                    f"<div class='quick-line' style='padding-left:8px;'>"
+                    f"<label class='checkline-inline'><input type='checkbox' name='smartInc|{html.escape(ticker)}|{html.escape(broker_name)}' {smart_inc_checked}><span class='muted'>smart-inc</span></label>"
+                    f"<span class='muted' style='flex:0 0 auto; margin-left:4px;'>tStep</span>"
+                    f"<input {_px_in} name='tStep|{html.escape(ticker)}|{html.escape(broker_name)}' value='{tstep_value}' placeholder='—'>"
+                    f"<span class='muted' style='flex:0 0 auto; margin-left:4px;'>w</span>"
+                    f"<input {_px_in} name='w_tal|{html.escape(ticker)}|{html.escape(broker_name)}' value='{wind_info_value}' placeholder='—'>"
+                    f"</div>"
+                )
+            else:
+                smart_inc_line = ''
             cross_checked = 'checked' if current.get('cross') else ''
             cross_line = (
                 f"<div class='quick-line' style='padding-left:8px;'>"

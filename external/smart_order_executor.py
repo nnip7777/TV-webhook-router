@@ -380,23 +380,66 @@ class SmartOrderExecutor:
         self.config = SMART_ORDER_CONFIG
 
     async def get_current_position_qty(self, symbol: str, exchange: str) -> int:
+        avg, _mark, qty = await self.get_position_avg_and_mark(symbol, exchange)
+        return qty
+
+    @staticmethod
+    def _pos_field(pos: Dict, *keys: str) -> Optional[float]:
+        for key in keys:
+            raw = pos.get(key)
+            if isinstance(raw, dict):
+                raw = raw.get('value')
+            try:
+                v = float(raw)
+                if v:
+                    return v
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    async def get_position_avg_and_mark(self, symbol: str, exchange: str):
+        """(avgPrice, markPrice, qty) for smart-inc window gate. mark from orderbook mid when position has no live price."""
+        avg = None
+        mark = None
+        qty = 0
         if self.broker == 'alor':
             positions = await self.client.get_positions()
             for pos in positions:
-                if str(pos.get('symbol') or '').strip().upper() == str(symbol).strip().upper():
-                    return _to_int(pos.get('qty'))
-            return 0
-
-        account = await self.client.get_account()
-        positions = list((account or {}).get('positions') or [])
-        normalized_symbol = _normalize_finam_symbol(symbol, exchange).upper()
-        short_symbol = str(symbol or '').strip().upper()
-        for pos in positions:
-            pos_symbol = str(pos.get('symbol') or '').strip().upper()
-            if pos_symbol not in (normalized_symbol, short_symbol):
-                continue
-            return _to_int((pos.get('quantity') or {}).get('value'))
-        return 0
+                if str(pos.get('symbol') or '').strip().upper() != str(symbol).strip().upper():
+                    continue
+                try:
+                    qty = _to_int(pos.get('qty'))
+                except Exception:
+                    qty = 0
+                avg = self._pos_field(pos, 'avgPrice', 'averagePositionPrice', 'averagePrice', 'price')
+                mark = self._pos_field(pos, 'price', 'currentPrice', 'lastPrice', 'unrealisedPrice')
+                break
+        else:
+            account = await self.client.get_account()
+            positions = list((account or {}).get('positions') or [])
+            normalized_symbol = _normalize_finam_symbol(symbol, exchange).upper()
+            short_symbol = str(symbol or '').strip().upper()
+            for pos in positions:
+                pos_symbol = str(pos.get('symbol') or '').strip().upper()
+                if pos_symbol not in (normalized_symbol, short_symbol):
+                    continue
+                try:
+                    qty = _to_int((pos.get('quantity') or {}).get('value'))
+                except Exception:
+                    qty = 0
+                avg = self._pos_field(pos, 'averageTradePrice', 'averagePrice', 'avgPrice', 'price')
+                mark = self._pos_field(pos, 'price', 'currentPrice', 'lastPrice')
+                break
+        if qty and not mark:
+            try:
+                book = await self.client.get_orderbook(exchange, symbol)
+                analysis = self.analyze_orderbook(symbol, book, 'buy' if qty > 0 else 'sell')
+                mark = analysis.get('best_bid') if qty > 0 else analysis.get('best_ask')
+                if not mark:
+                    mark = analysis.get('price')
+            except Exception:
+                mark = None
+        return avg, mark, qty
 
     async def get_orders_snapshot(self) -> List[Dict[str, Any]]:
         try:

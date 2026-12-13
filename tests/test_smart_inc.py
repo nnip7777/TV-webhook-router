@@ -29,6 +29,7 @@ from execution import (
     smart_inc_hook_mult,
     smart_inc_effective_tal,
     smart_inc_effective_window,
+    rf_smart_inc_window,
     smart_inc_avg_tol_allowed,
     smart_inc_required_add_qty,
     smart_inc_open_qty,
@@ -178,6 +179,29 @@ class SmartIncEffectiveWindowTest(unittest.TestCase):
         # mult=1 is valid: equals tStep
         self.assertAlmostEqual(smart_inc_effective_window(0.002, {'w_tal': 1}), 0.002, places=9)
         self.assertAlmostEqual(smart_inc_effective_tal(0.002, {'tal': 1}), 0.002, places=9)
+
+
+class RfSmartIncWindowTest(unittest.TestCase):
+    """alor/finam gate: wind = w_tal × tStep (hook mult wins over cell)."""
+
+    def test_hook_w_tal_times_cell_tstep(self):
+        dest = {'tStep': 1.5}
+        self.assertAlmostEqual(rf_smart_inc_window(dest, {'w_tal': 3}), 4.5, places=9)
+
+    def test_cell_w_tal_when_no_hook(self):
+        dest = {'tStep': 2.0, 'w_tal': 2.5}
+        self.assertAlmostEqual(rf_smart_inc_window(dest, {}), 5.0, places=9)
+        self.assertAlmostEqual(rf_smart_inc_window(dest, {'w_tal': None}), 5.0, places=9)
+
+    def test_legacy_smart_inc_tol_base(self):
+        dest = {'smartIncTol': 0.5, 'w_tal': 4}
+        self.assertAlmostEqual(rf_smart_inc_window(dest, {}), 2.0, places=9)
+
+    def test_gate_off_without_tstep_or_w(self):
+        self.assertIsNone(rf_smart_inc_window({}, {'w_tal': 3}))
+        self.assertIsNone(rf_smart_inc_window({'tStep': 1.5}, {}))
+        self.assertIsNone(rf_smart_inc_window({'tStep': 1.5, 'w_tal': 0}, {}))
+        self.assertIsNone(rf_smart_inc_window(None, {'w_tal': 2}))
 
 
 class SmartIncAvgTolAllowedTest(unittest.TestCase):

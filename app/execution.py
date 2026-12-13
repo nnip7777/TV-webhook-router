@@ -434,6 +434,23 @@ def smart_inc_effective_window(t_step: float | None, payload: Dict[str, Any] | N
     return mult * t_step
 
 
+def rf_smart_inc_window(destination: Dict[str, Any], payload: Dict[str, Any] | None) -> float | None:
+    """RF (alor/finam) gate window: w_tal × tStep.
+
+    Multiplier: hook `w_tal` if present, else cell `w_tal`/`Wind_tal`.
+    Base: cell `tStep` (legacy smartIncTol). None = gate off.
+    """
+    t_step = smart_inc_t_step(destination)
+    if t_step is None or t_step <= 0:
+        return None
+    mult = smart_inc_hook_mult(payload, 'w_tal')
+    if mult is None:
+        mult = _parse_positive_float((destination or {}).get('w_tal') or (destination or {}).get('Wind_tal'))
+    if mult is None or mult <= 0:
+        return None
+    return mult * t_step
+
+
 def smart_inc_wind_tal(destination: Dict[str, Any]) -> float | None:
     """Informational last webhook w_tal multiplier stored on the cell (not the gate)."""
     return _parse_positive_float((destination or {}).get('w_tal') if (destination or {}).get('w_tal') not in (None, '') else (destination or {}).get('Wind_tal'))
@@ -900,6 +917,86 @@ def load_smart_executor_module():
     return module
 
 
+async def _rf_smart_inc_window_gate(module, destination: Dict[str, Any], payload: Dict[str, Any],
+                                    target_direction: str, broker: str, symbol: str, exchange: str):
+    """alor/finam smart-inc: skip ADD only when |avg−mark| ≤ w_tal×tStep.
+
+    No tal pull-to, no qty scaling — qty stays cell qty. Flat / close-opposite
+    always run. Fail-open (no avg/mark/window → execute).
+    """
+    if not destination.get('smartInc'):
+        return None
+    if not target_direction or target_direction not in ('long', 'short'):
+        return None
+    wind = rf_smart_inc_window(destination, payload)
+    if wind is None:
+        return None
+    try:
+        cfg_path = module.ALOR_CONFIG_PATH
+        if broker == 'alor':
+            import json as _json
+            with open(cfg_path, 'r') as f:
+                cfg = _json.load(f)
+            client = module.AlorClient(cfg['refresh_token'], cfg['portfolio'], cfg.get('client_id', 'P095154'))
+        else:
+            if not module.FINAM_CONFIG.get('secret'):
+                return None
+            client = module.FinamClient(module.FINAM_CONFIG['secret'], module.FINAM_CONFIG['account_id'])
+        executor = module.SmartOrderExecutor(client, broker)
+        avg, mark, qty = await executor.get_position_avg_and_mark(symbol, exchange)
+        # Gate only same-direction ADD (mirror of bingx within_window).
+        if target_direction == 'long' and qty <= 0:
+            return None
+        if target_direction == 'short' and qty >= 0:
+            return None
+        if avg is None or mark is None:
+            return None
+        gap = abs(float(avg) - float(mark))
+        if gap > wind:
+            return None
+        return {
+            'broker': broker,
+            'symbol': symbol,
+            'exchange': exchange,
+            'qty': destination.get('qty', payload.get('qty')),
+            'skipped': True,
+            'skipReason': 'avg_within_window',
+            'request': {
+                'ticker': symbol,
+                'side': destination.get('side', payload.get('side')),
+                'quantity': destination.get('qty', payload.get('qty')),
+                'signalMode': 'target-direction',
+                'targetDirection': target_direction,
+                'smartInc': {
+                    'mode': 'rf_window',
+                    'tStep': smart_inc_t_step(destination),
+                    'windMult': smart_inc_hook_mult(payload, 'w_tal'),
+                    'windTal': wind,
+                    'windGap': round(gap, 10),
+                    'windGate': 'within_window',
+                    'avgPrice': avg,
+                    'markPrice': mark,
+                    'posQty': qty,
+                    'reason': 'avg_within_window',
+                },
+            },
+            'results': {
+                'skipped': True,
+                'reason': 'avg_within_window',
+                'smartInc': {
+                    'mode': 'rf_window',
+                    'windTal': wind,
+                    'windGap': round(gap, 10),
+                    'windGate': 'within_window',
+                    'avgPrice': avg,
+                    'markPrice': mark,
+                },
+            },
+        }
+    except Exception:
+        return None
+
+
 async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: Dict[str, Any]) -> Dict[str, Any]:
     module = load_smart_executor_module()
 
@@ -912,6 +1009,7 @@ async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: 
     side, signal_mode, resolved_dir = _resolve_side(side_raw, signal_mode)
     if resolved_dir:
         target_direction = resolved_dir
+    # qty always from cell (destination.qty) — smart-inc does not scale RF qty.
     quantity = int(float(destination.get('qty', payload.get('qty'))))
     use_limit = str(destination.get('executionMode', 'maker')).lower() != 'market'
     request_payload = {
@@ -924,9 +1022,14 @@ async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: 
         'targetDirection': target_direction,
     }
 
+    gate = await _rf_smart_inc_window_gate(
+        module, destination, payload, target_direction, broker, symbol, exchange)
+    if gate is not None:
+        return gate
+
     try:
         results = await module.handle_tradingview_webhook(request_payload, broker=broker)
-        return {
+        response = {
             'broker': broker,
             'symbol': symbol,
             'exchange': exchange,
@@ -934,6 +1037,10 @@ async def _execute_via_workspace_executor(payload: Dict[str, Any], destination: 
             'request': request_payload,
             'results': results,
         }
+        if isinstance(results, dict) and results.get('skipped'):
+            response['skipped'] = True
+            response['skipReason'] = str(results.get('skipReason') or results.get('reason') or '')
+        return response
     except Exception as e:
         return {
             'broker': broker,
