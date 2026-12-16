@@ -1,75 +1,79 @@
 {
-  "version": "2026.12.13-042",
-  "builtAt": "2026-12-13T08:16:20.470402+00:00",
-  "fileCount": 17,
+  "version": "2026.12.16-043",
+  "builtAt": "2026-12-16T06:27:16.763526+00:00",
+  "fileCount": 18,
   "files": {
-    "VERSION": {
-      "sha256": "aaa8db12e52cadbfc72d5532188341e87fdcbe3b7b56625545a283a6d82938c2",
-      "bytes": 15
+    ".env.example": {
+      "sha256": "d20a3641c24b65a900a83be22befea09bd6982eaad1eb071e113ec593aada912",
+      "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "e1a6cebd09eb0e68b06c82b9d420bbbb60ee97c2cb05fec1bedfbd296dfd0982",
-      "bytes": 77402
+      "sha256": "0d7d24031598971f470aeef010180da3f58beac9eb6e9cac20a8ffa55265b879",
+      "bytes": 78924
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
-    ".env.example": {
-      "sha256": "d20a3641c24b65a900a83be22befea09bd6982eaad1eb071e113ec593aada912",
-      "bytes": 1641
-    },
-    "requirements.txt": {
-      "sha256": "4c15f1120179e641222fbd8da60ab9e147d63a3f536a2f8168bd6df902a67ed6",
-      "bytes": 55
-    },
-    "webhook-router.service.example": {
-      "sha256": "4d74b9e233d97c66a8a6798f5677eb75daecce79c691e74df747f3c2419fa4da",
-      "bytes": 312
-    },
-    "app/server.py": {
-      "sha256": "c8c31b7c4f045038217eb328a0c48ae57b74fcdb901057899b7abfc8cca72e28",
-      "bytes": 374172
-    },
-    "app/settings.py": {
-      "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
-      "bytes": 7727
+    "VERSION": {
+      "sha256": "dfa6f19db50ee93264f65b3b134e06f0882bd6768dfdf81848616eec4b065849",
+      "bytes": 15
     },
     "app/analytics.py": {
       "sha256": "5128935a2a87e0d2af21e614dba1a782c32f121cf751a1f22a88e6747762fd57",
       "bytes": 136224
     },
-    "app/execution.py": {
-      "sha256": "d00eb5a6e8fb68dfc7eac7eaf10575567410f96f31b3d863a043cf97cb28dde6",
-      "bytes": 229898
+    "app/bingx_adapter.py": {
+      "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
+      "bytes": 28427
     },
     "app/bybit_adapter.py": {
       "sha256": "124e1d75482f0ed36fd850cb7e0856c4ea16a2b25d94e993fc4ad7d3e10afa50",
       "bytes": 17911
     },
-    "app/bingx_adapter.py": {
-      "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
-      "bytes": 28427
+    "app/execution.py": {
+      "sha256": "d00eb5a6e8fb68dfc7eac7eaf10575567410f96f31b3d863a043cf97cb28dde6",
+      "bytes": 229898
     },
     "app/finam_adapter.py": {
       "sha256": "dba8018707f2a094abee3504d20d730938eefc0d31a47928141cffa6056daf24",
       "bytes": 5486
     },
+    "app/finam_options.py": {
+      "sha256": "05b648350a0d995768ed25f5efac51eb3043d7ad484b220d26db444479947c3e",
+      "bytes": 13423
+    },
     "app/schwab_adapter.py": {
       "sha256": "02d0ffed1891bf8512f84272e6305e19984c4ebaac14f7ec6b4014780ea2464c",
       "bytes": 3646
+    },
+    "app/server.py": {
+      "sha256": "2d61d49b4713d0e46dd0419bb8447ad6302208b3429649ea9b3c25ebbdea6312",
+      "bytes": 381722
+    },
+    "app/settings.py": {
+      "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
+      "bytes": 7727
     },
     "external/smart_order_executor.py": {
       "sha256": "ad349a7864482f9b4c3812a111710517c763c5a71dfe9a3dbbfeb74928aa64ee",
       "bytes": 37628
     },
-    "scripts/bingx_split_tunnel_macos.sh": {
-      "sha256": "e7743988f6ea856d0f6a635d261daccefd347289371e67a306a507d35e719486",
-      "bytes": 9451
+    "requirements.txt": {
+      "sha256": "4c15f1120179e641222fbd8da60ab9e147d63a3f536a2f8168bd6df902a67ed6",
+      "bytes": 55
     },
     "scripts/bingx_split_tunnel_linux.sh": {
       "sha256": "93193b6797e9fd12cdd3f73425dfdc4780ec13fc63977ee425bb08f48a14cc90",
       "bytes": 3026
+    },
+    "scripts/bingx_split_tunnel_macos.sh": {
+      "sha256": "e7743988f6ea856d0f6a635d261daccefd347289371e67a306a507d35e719486",
+      "bytes": 9451
+    },
+    "webhook-router.service.example": {
+      "sha256": "4d74b9e233d97c66a8a6798f5677eb75daecce79c691e74df747f3c2419fa4da",
+      "bytes": 312
     }
   }
 }

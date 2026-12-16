@@ -5226,7 +5226,35 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         + '</tr>'
     )
 
+    # Options row: right under thead, before futures routing. Content is
+    # filled by refreshOptions() — statuses in mini-log, market info in the
+    # finam broker cell (same layout as futures rows).
+    options_row = ''
+    if any(name == 'finam' for name, _ in brokers):
+        _opt_cells = []
+        for name, _cfg in brokers:
+            if name == 'finam':
+                _opt_cells.append(
+                    "<td class='broker-cell' data-broker-cell='finam'>"
+                    "<div id='opt-cell-body' class='muted'>нет данных</div></td>"
+                )
+            else:
+                _opt_cells.append("<td class='broker-cell'></td>")
+        options_row = (
+            "<tr class='mapping-row options-row' data-ticker='__OPTIONS__' style='display:none'>"
+            + "<td class='save-cell'></td>"
+            + "<td class='ticker-cell'>"
+            + "<div class='ticker-line'><code>ОПЦИОНЫ</code><span class='muted'>Finam</span></div>"
+            + "<div class='mini-log' id='opt-mini-log'></div>"
+            + "</td>"
+            + ''.join(_opt_cells)
+            + "</tr>"
+        )
+
     rows = [manual_row]
+    if options_row:
+        # Order: header → manual instruction row → options → futures routing.
+        rows.insert(1, options_row)
     ops_map = _ticker_ops()
     for ticker in tickers:
         obs = observed.get('tickers', {}).get(ticker, {})
@@ -6028,6 +6056,101 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         return;
       }}
     }});
+    async function refreshOptions() {{
+      try {{
+        const res = await fetch('/api/admin/options', {{cache: 'no-store'}});
+        if (!res.ok) return;
+        const d = await res.json();
+        const row = document.querySelector('.mapping-row.options-row');
+        if (!row) return;
+        const orders = d.orders || [];
+        const quotes = d.quotes || {{}};
+        const books = d.books || {{}};
+        if (!orders.length) {{
+          row.style.display = 'none';
+          return;
+        }}
+        row.style.display = '';
+        // Mini-log (like futures rows): WS line + order statuses + fills.
+        const log = document.getElementById('opt-mini-log');
+        if (log) {{
+          const statusRu = {{'ORDER_STATUS_NEW':'жив','ORDER_STATUS_PARTIALLY_FILLED':'частично','ORDER_STATUS_FILLED':'ИСПОЛНЕН','ORDER_STATUS_CANCELED':'отменён'}};
+          const entries = [];
+          entries.push([d.connected ? 'ml-muted' : 'ml-fail',
+            (d.connected ? 'WS ок' : 'WS ОТКЛ') + (d.lastError ? ' · ' + d.lastError : '')]);
+          (d.fills || []).forEach(function(f) {{
+            entries.push(['ml-ok', (f.at || '') + ' ИСПОЛНЕН ' + f.qty + '/' + f.total + ' @' + f.limit]);
+          }});
+          orders.forEach(function(o) {{
+            const cls = o.status === 'ORDER_STATUS_FILLED' ? 'ml-ok'
+              : o.status === 'ORDER_STATUS_CANCELED' ? 'ml-muted' : 'ml-skip';
+            const t = String(o.transactAt || '').replace('T', ' ').slice(11, 16);
+            entries.push([cls, t + ' ' + (statusRu[o.status] || o.status) + ' ' + o.symbol
+              + ' ' + (o.side === 'SIDE_BUY' ? 'BUY' : 'SELL') + o.initial + '@' + o.limit]);
+          }});
+          log.textContent = '';
+          entries.slice(0, 10).forEach(function(e) {{
+            const el = document.createElement('div');
+            el.className = 'mini-log-line ' + e[0];
+            el.textContent = e[1];
+            log.appendChild(el);
+          }});
+        }}
+        // Finam broker cell: all market info in one cell.
+        // Group orders by symbol — one market block (theo/book) per symbol,
+        // limits/qty compact (two orders on one symbol must not duplicate the book).
+        const body = document.getElementById('opt-cell-body');
+        if (!body) return;
+        const bySym = {{}};
+        orders.forEach(function(o) {{
+          (bySym[o.symbol] = bySym[o.symbol] || []).push(o);
+        }});
+        let html = '';
+        Object.keys(bySym).forEach(function(sym) {{
+          const os = bySym[sym];
+          const live = os.filter(function(o) {{ return o.status !== 'ORDER_STATUS_CANCELED'; }});
+          const shown = live.length ? live : os;
+          const execSum = os.reduce(function(s, o) {{ return s + o.executed; }}, 0);
+          const initSum = live.reduce(function(s, o) {{ return s + o.initial; }}, 0);
+          const limits = shown.map(function(o) {{ return String(o.limit); }});
+          const q = quotes[sym] || {{}};
+          const bk = books[sym] || {{bids: [], asks: []}};
+          // Compact: symbol+qty field (futures style), small theo line,
+          // book with MY limit price outlined (side is visible there).
+          html += "<div style='margin-bottom:7px;'>";
+          html += "<div style='display:flex;align-items:center;gap:6px;flex-wrap:wrap;'>"
+            + "<code>" + sym + "</code>"
+            + "<input class='mini-input quick-qty' readonly value='"
+            + execSum + "/" + initSum + "' style='width:52px;text-align:center;'>"
+            + "</div>";
+          html += "<div class='muted' style='margin-top:2px;'>"
+            + "<b style='color:#fbbf24;'>" + (q.theo != null ? q.theo : '—') + "</b> тео"
+            + (q.iv ? " · IV " + q.iv + "%" : "")
+            + "</div>";
+          const bids = (bk.bids || []).slice(0, 3), asks = (bk.asks || []).slice(0, 3);
+          html += "<table style='width:auto;table-layout:auto;margin-top:3px;'>";
+          for (let i = 0; i < 3; i++) {{
+            const b = bids[i], a = asks[i];
+            const bMine = b && limits.indexOf(String(b[0])) >= 0;
+            const aMine = a && limits.indexOf(String(a[0])) >= 0;
+            const bStyle = (bMine ? 'border:1px solid #fbbf24;border-radius:3px;' : '')
+              + 'padding:1px 5px;color:#86efac;' + (bMine ? 'font-weight:bold;' : '');
+            const aStyle = (aMine ? 'border:1px solid #fbbf24;border-radius:3px;' : '')
+              + 'padding:1px 5px;color:#fca5a5;' + (aMine ? 'font-weight:bold;' : '');
+            html += "<tr>"
+              + "<td class='muted' style='padding:1px 5px;'>bid</td>"
+              + "<td style='" + bStyle + "'>" + (b ? b[0] : '—') + "</td>"
+              + "<td style='padding:1px 5px;'>" + (b ? b[1] : '') + "</td>"
+              + "<td style='" + aStyle + "'>" + (a ? a[0] : '—') + "</td>"
+              + "<td style='padding:1px 5px;'>" + (a ? a[1] : '') + "</td>"
+              + "<td class='muted' style='padding:1px 5px;'>ask</td></tr>";
+          }}
+          html += "</table></div>";
+        }});
+        body.innerHTML = html;
+      }} catch (e) {{}}
+    }}
+
     document.addEventListener('DOMContentLoaded', function() {{
       updateQtyColors();
       document.querySelectorAll('.mapping-row').forEach(function(row) {{
@@ -6044,6 +6167,10 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
       if (autoRefreshSec > 0) {{
         setInterval(refreshAdminCells, autoRefreshSec * 1000);
       }}
+      // Options panel: independent interval so it survives refreshAdminCells failures.
+      const optSec = autoRefreshSec > 0 ? autoRefreshSec : 10;
+      refreshOptions();
+      setInterval(refreshOptions, optSec * 1000);
     }});
 
     function _patchInput(el, nextRaw) {{
@@ -6113,7 +6240,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         Object.keys(ops).forEach(function(ticker) {{
           const row = document.querySelector(`.mapping-row[data-ticker="${{ticker}}"]`);
           if (!row) return;
-          const lines = (ops[ticker] || []).slice(0, 15);
+          const lines = (ops[ticker] || []).slice(0, 10);
           const log = row.querySelector('.mini-log');
           if (log) {{
             log.textContent = '';
@@ -6841,6 +6968,13 @@ class Handler(BaseHTTPRequestHandler):
                     'text': _build_footer_text(),
                 },
             })
+        if route_path == '/api/admin/options':
+            # Finam option orders: live theo/book/order state from the WS client
+            # (finam_options.py). Push server-side; UI polls this for redraw.
+            if not _can_access_broker(current_user, 'finam'):
+                return self._json(403, {'error': 'forbidden'})
+            import finam_options
+            return self._json(200, finam_options.get_state())
         if route_path == '/api/effectiveness-overview':
             if not _has_permission(current_user, 'canViewJournal'):
                 return self._json(403, {'error': 'forbidden'})
@@ -7643,6 +7777,14 @@ def main():
     for _broker in ('alor', 'bybit', 'bingx', 'finam', 'schwab'):
         threading.Thread(target=_metrics_sync_loop_for, args=(_broker,), daemon=True, name=f'metrics-sync-{_broker}').start()
     threading.Thread(target=_trade_sync_loop, args=('finam',), daemon=True, name='trade-sync-finam').start()
+    # Finam option orders WS (theo + book + fills → /api/admin/options + TG).
+    try:
+        import finam_options
+        finam_options.set_notifier(_notify_telegram)
+        threading.Thread(target=finam_options.run_loop, daemon=True, name='finam-options-ws').start()
+    except Exception as _opt_err:
+        append_journal({'time': _utcnow_iso(), 'kind': 'finam-options',
+                        'status': 'error', 'details': f'start failed: {_opt_err}'})
     threading.Thread(target=_trade_sync_loop, args=('alor',), daemon=True, name='trade-sync-alor').start()
     threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()
