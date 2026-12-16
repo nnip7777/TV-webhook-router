@@ -18,7 +18,6 @@ from analytics import (
     bars_since_last_fill,
     hours_since_last_fill,
     last_fill_price,
-    open_lot_entry_fees,
 )
 from bingx_adapter import BingXBroker
 from bybit_adapter import BybitBroker
@@ -243,6 +242,31 @@ def refresh_taker_fee_rates(symbols: Any = None) -> Dict[str, Any]:
 def flip_close_fee_rate_pct(broker: str) -> float:
     """Fallback close-fee rate (% of notional) from live Settings."""
     return max(0.0, env_float_per_broker('FLIP_FEE_RATE_PCT', broker, 0.05))
+
+
+def flip_entry_fees_est(
+    notional: Any = None,
+    qty: float = 0.0,
+    entry_price: float = 0.0,
+    broker: str = '',
+    symbol: str = '',
+    client: Any = None,
+) -> float:
+    """Entry-fee estimate for the flip keep/close gate — CURRENT position only.
+
+    open_lots can drift (close fills not matched → phantom remaining fees):
+    gas2026-12-16 summed entry fees to0.685 USDT against a35-USDT position, so
+    finalPnl was always <0 and a profitable opposite leg was never closed.
+    Fee = position notional × live taker rate (same source as the exit estimate).
+    """
+    rate_pct, _src = fetch_taker_fee_rate_pct(broker, symbol=symbol, client=client)
+    try:
+        q = abs(float(qty or 0))
+        px = abs(float(entry_price or 0))
+        notional_abs = q * px if (q > 0 and px > 0) else abs(float(notional or 0))
+        return notional_abs * rate_pct / 100.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def flip_close_net_pnl(
@@ -1697,7 +1721,7 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
 
                 cross_enabled = bool(destination.get('cross'))
                 opposite_entry_fees = (
-                    open_lot_entry_fees(broker, symbol, opposite_open_side)
+                    flip_entry_fees_est(opposite_notional, broker=broker, symbol=symbol, client=client)
                     if target_mode_close_then_open else 0.0
                 )
                 opposite_net = flip_close_net_pnl(
@@ -3466,7 +3490,10 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                         except Exception:
                             opposite_open_ms = 0
                         opposite_open_side = 'sell' if opposite_side == 'SHORT' else 'buy'
-                        opposite_entry_fees = open_lot_entry_fees(broker, symbol, opposite_open_side)
+                        opposite_entry_fees = flip_entry_fees_est(
+                            None, qty=opposite_qty_f, entry_price=opposite_avg,
+                            broker=broker, symbol=symbol, client=client,
+                        )
                         opposite_net = flip_close_net_pnl(
                             opposite_upnl, opposite_entry_fees, opposite_notional,
                             broker=broker, symbol=symbol, client=client,

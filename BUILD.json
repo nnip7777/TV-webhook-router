@@ -1,22 +1,22 @@
 {
-  "version": "2026.12.16-044",
-  "builtAt": "2026-12-16T10:04:20.606209+00:00",
-  "fileCount": 19,
+  "version": "2026.12.16-045",
+  "builtAt": "2026-12-16T15:21:03.850590+00:00",
+  "fileCount": 20,
   "files": {
     ".env.example": {
       "sha256": "d20a3641c24b65a900a83be22befea09bd6982eaad1eb071e113ec593aada912",
       "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "56a4527835bdff07949c8f5a674c9db78c3cc1b0180bb654c89b3a03f08c75cf",
-      "bytes": 80914
+      "sha256": "22657670bb610080874c07e5edf69e06b26ce1d43f6e9a291e11c860705ddc97",
+      "bytes": 82515
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
     "VERSION": {
-      "sha256": "eb87413dd6ebbf7d644fe2a476ee3211670b141e86e6268b183434db9bd61cc1",
+      "sha256": "6331aadb3b1ab4cd2099f4b1de0030302bee3e7ff7bc3a1932cc0c92fa8d516c",
       "bytes": 15
     },
     "app/analytics.py": {
@@ -36,8 +36,8 @@
       "bytes": 12163
     },
     "app/execution.py": {
-      "sha256": "d00eb5a6e8fb68dfc7eac7eaf10575567410f96f31b3d863a043cf97cb28dde6",
-      "bytes": 229898
+      "sha256": "dd55114146177f77b80f57c048acfccf2d1d872f73f8c6fbb2ccce6039e691c3",
+      "bytes": 230989
     },
     "app/finam_adapter.py": {
       "sha256": "dba8018707f2a094abee3504d20d730938eefc0d31a47928141cffa6056daf24",
@@ -52,8 +52,8 @@
       "bytes": 3646
     },
     "app/server.py": {
-      "sha256": "c1059f6e19796a5106182981f23acc421098a1c28102bf7d44d97a57e51d5784",
-      "bytes": 389897
+      "sha256": "b2e0fa79f31e5cbe63280038428e72bb918bd64b8107f987371b3299fc4e327f",
+      "bytes": 390585
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
@@ -74,6 +74,10 @@
     "scripts/bingx_split_tunnel_macos.sh": {
       "sha256": "e7743988f6ea856d0f6a635d261daccefd347289371e67a306a507d35e719486",
       "bytes": 9451
+    },
+    "scripts/reconcile_open_lots.py": {
+      "sha256": "0fc4f7632c9099967bc29832f834c26dcd65c8862edc59dcb1d2044b09449dc0",
+      "bytes": 6837
     },
     "webhook-router.service.example": {
       "sha256": "4d74b9e233d97c66a8a6798f5677eb75daecce79c691e74df747f3c2419fa4da",

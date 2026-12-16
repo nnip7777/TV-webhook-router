@@ -2417,6 +2417,20 @@ def _extract_bingx_risk_details(destination: Dict[str, Any]) -> str:
         netting_action = request.get('nettingAction')
         if netting_action:
             parts.append(f"nettingAction={netting_action}")
+        # Flip keep/close math (why KEEP happened — see flip_close_net_pnl).
+        flip_pnl = request.get('oppositeNetPnl')
+        if isinstance(flip_pnl, dict) and flip_pnl:
+            parts.append(
+                'flipPnl=' + ' '.join(
+                    f'{k}:{flip_pnl.get(k)}'
+                    for k in ('finalPnl', 'netPnl', 'upnl', 'entryFees',
+                              'exitFeeEst', 'fundingTotal')
+                    if flip_pnl.get(k) is not None
+                )
+            )
+        keep_blob = request.get('keepOpposite')
+        if isinstance(keep_blob, dict) and keep_blob.get('reason'):
+            parts.append(f"keepReason={keep_blob.get('reason')}")
         close_still_open = request.get('targetDirectionCloseStillOpenQty')
         if close_still_open not in (None, ''):
             parts.append(f"closeStillOpenQty={close_still_open} contracts")
