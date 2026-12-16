@@ -3769,7 +3769,7 @@ def _manual_broker_info(broker_name: str, broker_cfg: Dict[str, Any]) -> Dict[st
     if broker_name == 'alor':
         return {
             'tz': 'Europe/Moscow',
-            'hours': '10:00-23:50',
+            'hours': '07:00-23:50 · сб off · вс19:00-23:50',
             'markets': 'MOEX, FORTS',
             'target': f"target {(default_destination.get('exchange') or 'MOEX')}",
             'extra': 'live/dry-run + sync age',
@@ -3777,7 +3777,7 @@ def _manual_broker_info(broker_name: str, broker_cfg: Dict[str, Any]) -> Dict[st
     if broker_name == 'finam':
         return {
             'tz': 'Europe/Moscow',
-            'hours': '10:00-23:50',
+            'hours': '07:00-23:50 · сб off · вс19:00-23:50',
             'markets': 'MOEX, RTSX',
             'target': f"target {(default_destination.get('exchange') or 'MOEX')}",
             'extra': 'live/dry-run + sync age',
@@ -5165,6 +5165,21 @@ def save_single_ticker_mapping(config: Dict[str, Any], ticker: str, broker_optio
     return config
 
 
+def _ev_bulb_html(ticker: str) -> str:
+    """Lightbulb badge for mapped tickers (events calendar); '' otherwise."""
+    import calendar_events
+    if ticker not in calendar_events.EVENT_MAP:
+        return ''
+    return (
+        "<span class='ev-bulb ev-lvl0' data-ev-bulb data-ticker='" + html.escape(ticker)
+        + "' title='' role='img' aria-label='events'>"
+        "<svg width='13' height='15' viewBox='0 0 13 15' focusable='false'>"
+        "<circle cx='6.5' cy='6' r='5' fill='currentColor'/>"
+        "<rect x='4.5' y='10.5' width='4' height='3' rx='1' fill='currentColor'/></svg>"
+        "<span class='ev-digits'></span></span>"
+    )
+
+
 def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dict[str, Any] = None) -> str:
     user = user or {}
     brokers = [(name, cfg) for name, cfg in config.get('brokers', {}).items() if cfg.get('enabled', False) and _can_access_broker(user, name)]
@@ -5183,9 +5198,16 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         ui_autorefresh_sec = 0
 
     header_cells = ''.join(
-        f"<th class='broker-head' data-broker-head='{html.escape(name)}'><div class='broker-title'>{html.escape(cfg.get('label', name))}<span class='status-dot {_status_dot_class(cfg.get('status', ''))}'></span>" +
-        (f"<label class='test-toggle'><input type='checkbox' data-test-mode-toggle data-broker='{html.escape(name)}' {'checked' if cfg.get('defaultDestination', {}).get('testnet') else ''}> test</label>" if name == 'bybit' else "") +
-        f"<button type='button' class='mini-head-btn' data-admin-broker-sync='{html.escape(name)}'>sync</button></div><div class='broker-summary-line'><span class='broker-summary broker-summary-left' data-broker-portfolio='{html.escape(name)}'>портфель —</span><span class='broker-summary broker-summary-right' data-broker-cash='{html.escape(name)}'>остаток —</span></div><div class='broker-summary-line'><span class='broker-summary broker-summary-right' data-broker-go='{html.escape(name)}'>ГО —</span></div></th>"
+        f"<th class='broker-head' data-broker-head='{html.escape(name)}'>"
+        f"<div class='broker-title'><span class='broker-name'>{html.escape(cfg.get('label', name))}</span>"
+        f"<span class='broker-title-ctrls'><span class='status-dot {_status_dot_class(cfg.get('status', ''))}'></span>"
+        + (f"<label class='test-toggle'><input type='checkbox' data-test-mode-toggle data-broker='{html.escape(name)}' {'checked' if cfg.get('defaultDestination', {}).get('testnet') else ''}> test</label>" if name == 'bybit' else "") +
+        f"<button type='button' class='mini-head-btn' data-admin-broker-sync='{html.escape(name)}'>sync</button></span></div>"
+        f"<div class='broker-summary-row'>"
+        f"<span class='broker-summary' data-broker-portfolio='{html.escape(name)}'>портфель —</span>"
+        f"<span class='broker-summary' data-broker-cash='{html.escape(name)}'>остаток —</span>"
+        f"<span class='broker-summary' data-broker-go='{html.escape(name)}'>ГО —</span>"
+        f"</div></th>"
         for name, cfg in brokers
     )
 
@@ -5207,12 +5229,17 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         manual_broker_cells.append(
             f'<td class="broker-cell broker-disabled">'
             f"<div class='broker-info-card' data-broker-info='{html.escape(broker_name)}'>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>time</span><span class='broker-info-value' data-broker-info-time='{html.escape(broker_name)}'>—</span></div>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>status</span><span class='broker-info-value' data-broker-info-session='{html.escape(broker_name)}'>—</span></div>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>hours</span><span class='broker-info-muted'>{html.escape(info.get('hours') or '')}</span></div>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>markets</span><span class='broker-info-muted'>{html.escape(info.get('markets') or '')}</span></div>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>target</span><span class='broker-info-muted'>{html.escape(info.get('target') or '')}</span></div>"
-            f"<div class='broker-info-line'><span class='broker-info-label'>mode</span><span class='broker-info-muted' data-broker-info-health='{html.escape(broker_name)}'>{html.escape(info.get('extra') or '')}</span></div>"
+            f"<div class='broker-info-row'>"
+            f"<span class='bi-g'><span class='broker-info-label'>время</span><span class='broker-info-value' data-broker-info-time='{html.escape(broker_name)}'>—</span></span>"
+            f"<span class='bi-g broker-info-muted' data-broker-info-hours='{html.escape(broker_name)}'>{html.escape(info.get('hours') or '')}</span>"
+            f"<span class='bi-g broker-info-value bi-session' data-broker-info-session='{html.escape(broker_name)}'>—</span>"
+            f"</div>"
+            f"<div class='broker-info-row'>"
+            f"<span class='bi-g'><span class='broker-info-label'>markets</span><span class='broker-info-muted'>{html.escape(info.get('markets') or '')}</span></span>"
+            f"<span class='bi-g'><span class='broker-info-label'>target</span><span class='broker-info-muted'>{html.escape(info.get('target') or '')}</span></span>"
+            f"<span class='bi-g broker-info-muted' data-broker-info-health='{html.escape(broker_name)}'>{html.escape(info.get('extra') or '')}</span>"
+            f"</div>"
+            f"</div>"
             '</div>'
             '</td>'
         )
@@ -5432,7 +5459,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
 
         rows.append(
             '<tr class="mapping-row" data-ticker="' + html.escape(ticker) + '">'
-            f"<td class='save-cell'><button type='submit' class='row-save row-save-inline' data-row-save disabled>Save</button></td>"
+            f"<td class='save-cell'><button type='submit' class='row-save row-save-inline' data-row-save disabled>Save</button>{_ev_bulb_html(ticker)}</td>"
             f"<td class='ticker-cell'><input type='hidden' name='ticker' value='{html.escape(ticker)}'>"
             f"<div class='ticker-line'><code>{html.escape(ticker)}</code>"
             f"<input list='{src_datalist_id}' autocomplete='off' class='mini-input route-src-input' type='text' name='src|{html.escape(ticker)}' value='{route_src_html}' placeholder='src' title='Источник: пусто/TV = TV; RTT или TV,RTT = allow-list'>"
@@ -5485,13 +5512,14 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     .ml-muted {{ color: #6b7280; }}
     .route-src-input {{ width:52px; min-width:52px; flex:0 0 auto; padding:3px 4px; font-size:11px; }}
     .broker-head {{ font-size: 12px; }}
-    .broker-title {{ display:flex; align-items:center; justify-content:center; gap:6px; }}
-    .broker-summary-line {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; }}
+    .broker-title {{ display:flex; align-items:center; justify-content:space-between; gap:6px; width:100%; }}
+    .broker-name {{ font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:55%; }}
+    .broker-title-ctrls {{ display:flex; align-items:center; gap:6px; flex:0 0 auto; }}
+    .broker-summary-row {{ display:flex; justify-content:space-between; align-items:baseline; gap:2px 4px; margin-top:3px; width:100%; }}
     .broker-summary {{ font-size: 10px; color:#9ca3af; }}
+    .broker-summary-row > .broker-summary {{ flex:1 1 0; min-width:0; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
     .test-toggle {{ font-size:10px; color:#9ca3af; display:flex; align-items:center; gap:4px; margin-left:6px; }}
     .mini-head-btn {{ padding:2px 6px; font-size:10px; line-height:1.1; border-radius:6px; background:#334155; color:#e2e8f0; }}
-    .broker-summary-left {{ text-align:left; }}
-    .broker-summary-right {{ text-align:right; }}
     .status-dot {{ display:inline-block; width:10px; height:10px; border-radius:999px; border:2px solid currentColor; background: transparent; }}
     .status-green {{ color:#22c55e; }}
     .status-red {{ color:#ef4444; }}
@@ -5522,14 +5550,27 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     .qty-both {{ border-color: #eab308; color: #fef08a; background: #2a2111; font-weight: 600; }}
     .qty-work {{ border-color: #d97706; color: #fde68a; background: #2b2111; font-weight: 600; }}
     .qty-neutral {{ border-color: #4b5563; }}
-    .broker-info-card {{ display:flex; flex-direction:column; gap:4px; min-height:92px; }}
-    .broker-info-line {{ font-size:11px; color:#cbd5e1; line-height:1.2; }}
-    .broker-info-label {{ color:#9ca3af; margin-right:4px; }}
-    .broker-info-value {{ color:#e5e7eb; }}
+    .broker-info-card {{ display:flex; flex-direction:column; gap:5px; min-height:56px; justify-content:center; }}
+    .broker-info-row {{ display:flex; justify-content:space-between; align-items:baseline; gap:3px 8px; flex-wrap:wrap; width:100%; font-size:11px; line-height:1.3; }}
+    .bi-g {{ display:inline-flex; align-items:baseline; gap:4px; min-width:0; }}
+    .bi-g > span {{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+    .broker-info-label {{ color:#9ca3af; }}
+    .broker-info-value {{ color:#e5e7eb; font-weight:600; }}
     .broker-info-muted {{ color:#93a0af; }}
+    .bi-session {{ text-transform:uppercase; letter-spacing:0.3px; }}
     .manual-row-disabled td {{ opacity: 0.8; }}
     .book-modal {{ position: fixed; inset: 0; background: rgba(3,7,18,0.72); display:none; align-items:center; justify-content:center; z-index: 50; }}
     .book-modal.open {{ display:flex; }}
+    .ev-bulb {{ display:inline-flex; flex-direction:column; align-items:center; margin-top:4px; cursor:pointer; line-height:1; }}
+    .ev-lvl0 {{ color:#6b7280; }}
+    .ev-lvl1 {{ color:#eab308; }}
+    .ev-lvl2 {{ color:#f97316; }}
+    .ev-lvl3 {{ color:#ef4444; }}
+    .ev-lvl4 {{ color:#ff2d2d; filter:drop-shadow(0 0 3px #ff2d2d); }}
+    .ev-digits {{ font-size:9px; font-weight:700; line-height:1.1; color:inherit; }}
+    .ev-table {{ width:100%; border-collapse:collapse; font-size:12px; }}
+    .ev-table th, .ev-table td {{ padding:5px 8px; border-bottom:1px solid #1f2a3a; text-align:left; }}
+    .ev-table th {{ background:#111827; }}
     .book-modal-card {{ width:min(920px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow:auto; background:#111827; border:1px solid #374151; border-radius:12px; padding:14px; box-shadow: 0 20px 60px rgba(0,0,0,0.45); }}
     .book-modal-head {{ display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; }}
     .book-pre {{ white-space: pre-wrap; word-break: break-word; font-size:12px; color:#dbe4ee; background:#0b1220; border:1px solid #243041; border-radius:8px; padding:10px; }}
@@ -5717,6 +5758,11 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
       }}
     }}
     document.addEventListener('click', async function(e) {{
+      const evBulb = e.target.closest('[data-ev-bulb]');
+      if (evBulb) {{
+        await openEventsModal(evBulb.getAttribute('data-ticker') || '');
+        return;
+      }}
       const syncBtn = e.target.closest('[data-admin-broker-sync]');
       if (syncBtn) {{
         const broker = syncBtn.getAttribute('data-admin-broker-sync') || '';
@@ -5930,7 +5976,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
         const timeEl = card.querySelector('[data-broker-info-time]');
         const sessionEl = card.querySelector('[data-broker-info-session]');
         if (timeEl) timeEl.textContent = `${{pad(hour)}}:${{pad(minute)}}`;
-        if (sessionEl) sessionEl.textContent = sessionStatus;
+        if (sessionEl && !sessionEl.getAttribute('data-session-live')) sessionEl.textContent = sessionStatus;
       }});
     }}
     function tickHeaderClock() {{
@@ -6030,6 +6076,25 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
           liveTickerReloadScheduled = true;
           setTimeout(function() {{ window.location.reload(); }}, 300);
         }}
+        // Live MOEX session status/hours via Finam Schedule API (overrides
+        // the local weekday calc for finam/alor — weekend sessions included).
+        try {{
+          const sres = await fetch('/api/broker-session', {{cache:'no-store'}});
+          if (sres.ok) {{
+            const sd = await sres.json();
+            Object.keys(sd || {{}}).forEach(function(broker) {{
+              const v = sd[broker];
+              if (!v || !v.status || v.error) return;
+              const ses = document.querySelector(`[data-broker-info-session="${{broker}}"]`);
+              if (ses) {{
+                ses.textContent = v.status;
+                ses.setAttribute('data-session-live', '1');
+              }}
+              const hrs = document.querySelector(`[data-broker-info-hours="${{broker}}"]`);
+              if (hrs && v.hours) hrs.textContent = v.hours;
+            }});
+          }}
+        }} catch (e2) {{}}
       }} catch (e) {{
       }}
     }}
@@ -6151,6 +6216,72 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
       }} catch (e) {{}}
     }}
 
+    async function fetchCalendarEvents() {{
+      try {{
+        const res = await fetch('/api/calendar-events', {{cache: 'no-store'}});
+        if (!res.ok) return null;
+        return await res.json();
+      }} catch (e) {{ return null; }}
+    }}
+    function applyEventBadges(d) {{
+      if (!d) return;
+      document.querySelectorAll('[data-ev-bulb]').forEach(function(el) {{
+        const t = el.getAttribute('data-ticker') || '';
+        const v = d[t];
+        const level = v ? (v.level || 0) : 0;
+        el.className = 'ev-bulb ev-lvl' + level;
+        el.title = (v && v.nearest) ? v.nearest : 'нет событий ≤5 дней';
+        const num = el.querySelector('.ev-digits');
+        if (num) num.textContent = (v && v.days != null) ? String(v.days) : '';
+      }});
+    }}
+    async function refreshEventBadges() {{
+      applyEventBadges(await fetchCalendarEvents());
+    }}
+    function _evEsc(s) {{
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }}
+    async function openEventsModal(ticker) {{
+      const modal = document.getElementById('events-modal');
+      const body = document.getElementById('events-modal-body');
+      const title = document.getElementById('events-modal-title');
+      if (!modal || !body) return;
+      if (title) title.textContent = 'События · ' + (ticker || '');
+      body.innerHTML = '<div class="muted">загрузка…</div>';
+      modal.classList.add('open');
+      const d = await fetchCalendarEvents();
+      const v = d && d[ticker];
+      const evs = (v && v.events) || [];
+      if (!evs.length) {{
+        body.innerHTML = '<div class="muted">Нет событий в ближайшие дни</div>';
+        return;
+      }}
+      const impactColor = {{'High': '#ef4444', 'Medium': '#f97316', 'Low': '#9ca3af'}};
+      let h = '<table class="ev-table"><thead><tr>'
+        + '<th>когда (MSK)</th><th>событие</th><th>описание</th><th>impact</th>'
+        + '<th>forecast</th><th>previous</th></tr></thead><tbody>';
+      evs.forEach(function(ev) {{
+        const d0 = new Date(ev.ts);
+        let when = String(ev.ts || '');
+        if (!isNaN(d0)) {{
+          const m0 = new Date(d0.getTime() + 10800000);
+          const p2 = (n) => String(n).padStart(2, '0');
+          when = m0.getUTCFullYear() + '-' + p2(m0.getUTCMonth() + 1) + '-' + p2(m0.getUTCDate())
+            + ' ' + p2(m0.getUTCHours()) + ':' + p2(m0.getUTCMinutes());
+        }}
+        const ic = impactColor[ev.impact] || '#9ca3af';
+        h += '<tr><td>' + _evEsc(when) + '</td><td>' + _evEsc(ev.title)
+          + '</td><td class="muted">' + _evEsc(ev.ru || '') + '</td>'
+          + '<td style="color:' + ic + ';font-weight:bold;">' + _evEsc(ev.impact)
+          + '</td><td>' + _evEsc(ev.forecast) + '</td><td>' + _evEsc(ev.previous)
+          + '</td></tr>';
+      }});
+      h += '</tbody></table>';
+      body.innerHTML = h;
+    }}
+
     document.addEventListener('DOMContentLoaded', function() {{
       updateQtyColors();
       document.querySelectorAll('.mapping-row').forEach(function(row) {{
@@ -6171,6 +6302,9 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
       const optSec = autoRefreshSec > 0 ? autoRefreshSec : 10;
       refreshOptions();
       setInterval(refreshOptions, optSec * 1000);
+      // Economic-event bulbs: initial load + hourly (spec: ежечасный рефреш).
+      refreshEventBadges();
+      setInterval(refreshEventBadges, 3600000);
     }});
 
     function _patchInput(el, nextRaw) {{
@@ -6185,7 +6319,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
 
     async function refreshAdminCells() {{
       try {{
-        if (document.querySelector('.book-modal.open')) return;
+        if (document.querySelector('.book-modal.open, .events-modal.open')) return;
         const res = await fetch('/api/admin/cells', {{cache: 'no-store'}});
         if (!res.ok) return;
         const data = await res.json();
@@ -6308,6 +6442,7 @@ def _render_admin_ui(config: Dict[str, Any], observed: Dict[str, Any], user: Dic
     </div>
   </form>
   <div class='book-modal' id='book-modal'><div class='book-modal-card'><div class='book-modal-head'><strong id='book-modal-title'>book</strong><button type='button' class='quick-btn' onclick="document.getElementById('book-modal').classList.remove('open')">close</button></div><div id='book-modal-body'></div><details style='margin-top:10px;'><summary class='muted' style='cursor:pointer;'>raw json</summary><pre class='book-pre' id='book-modal-pre'></pre></details></div></div>
+  <div class='book-modal events-modal' id='events-modal'><div class='book-modal-card'><div class='book-modal-head'><strong id='events-modal-title'>Экономические события</strong><button type='button' class='quick-btn' onclick="document.getElementById('events-modal').classList.remove('open')">закрыть</button></div><div id='events-modal-body'></div></div></div>
   <form method='post' action='/admin/quick-order' id='quick-order-form' style='display:none;'>
     <input type='hidden' name='ticker' id='quickTicker'>
     <input type='hidden' name='broker' id='quickBroker'>
@@ -6975,6 +7110,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(403, {'error': 'forbidden'})
             import finam_options
             return self._json(200, finam_options.get_state())
+        if route_path == '/api/broker-session':
+            # Live MOEX session status + hours via Finam Schedule API (weekend
+            # special sessions included when the schedule horizon has them).
+            if not (_can_access_broker(current_user, 'finam') or _can_access_broker(current_user, 'alor')):
+                return self._json(403, {'error': 'forbidden'})
+            import finam_options
+            try:
+                s = finam_options.get_moex_session()
+            except Exception as e:
+                return self._json(200, {'error': str(e)[:160]})
+            return self._json(200, {'finam': s, 'alor': s})
+        if route_path == '/api/calendar-events':
+            # Economic-event bulbs: level/days computed live from hourly cache.
+            import calendar_events
+            return self._json(200, calendar_events.get_events_state())
         if route_path == '/api/effectiveness-overview':
             if not _has_permission(current_user, 'canViewJournal'):
                 return self._json(403, {'error': 'forbidden'})
@@ -7782,9 +7932,17 @@ def main():
         import finam_options
         finam_options.set_notifier(_notify_telegram)
         threading.Thread(target=finam_options.run_loop, daemon=True, name='finam-options-ws').start()
+        threading.Thread(target=finam_options.warm_schedule, daemon=True, name='finam-schedule').start()
     except Exception as _opt_err:
         append_journal({'time': _utcnow_iso(), 'kind': 'finam-options',
                         'status': 'error', 'details': f'start failed: {_opt_err}'})
+    # Economic-event lightbulb badges (ForexFactory + Nasdaq, hourly).
+    try:
+        import calendar_events
+        threading.Thread(target=calendar_events.run_loop, daemon=True, name='calendar-events').start()
+    except Exception as _cal_err:
+        append_journal({'time': _utcnow_iso(), 'kind': 'calendar-events',
+                        'status': 'error', 'details': f'start failed: {_cal_err}'})
     threading.Thread(target=_trade_sync_loop, args=('alor',), daemon=True, name='trade-sync-alor').start()
     threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()

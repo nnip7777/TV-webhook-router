@@ -1,22 +1,22 @@
 {
-  "version": "2026.12.16-043",
-  "builtAt": "2026-12-16T06:27:16.763526+00:00",
-  "fileCount": 18,
+  "version": "2026.12.16-044",
+  "builtAt": "2026-12-16T10:04:20.606209+00:00",
+  "fileCount": 19,
   "files": {
     ".env.example": {
       "sha256": "d20a3641c24b65a900a83be22befea09bd6982eaad1eb071e113ec593aada912",
       "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "0d7d24031598971f470aeef010180da3f58beac9eb6e9cac20a8ffa55265b879",
-      "bytes": 78924
+      "sha256": "56a4527835bdff07949c8f5a674c9db78c3cc1b0180bb654c89b3a03f08c75cf",
+      "bytes": 80914
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
     "VERSION": {
-      "sha256": "dfa6f19db50ee93264f65b3b134e06f0882bd6768dfdf81848616eec4b065849",
+      "sha256": "eb87413dd6ebbf7d644fe2a476ee3211670b141e86e6268b183434db9bd61cc1",
       "bytes": 15
     },
     "app/analytics.py": {
@@ -31,6 +31,10 @@
       "sha256": "124e1d75482f0ed36fd850cb7e0856c4ea16a2b25d94e993fc4ad7d3e10afa50",
       "bytes": 17911
     },
+    "app/calendar_events.py": {
+      "sha256": "2faa08bbbd39fd842e2eae18f676cc80acc5e0119e66b7682746050ab3954b48",
+      "bytes": 12163
+    },
     "app/execution.py": {
       "sha256": "d00eb5a6e8fb68dfc7eac7eaf10575567410f96f31b3d863a043cf97cb28dde6",
       "bytes": 229898
@@ -40,16 +44,16 @@
       "bytes": 5486
     },
     "app/finam_options.py": {
-      "sha256": "05b648350a0d995768ed25f5efac51eb3043d7ad484b220d26db444479947c3e",
-      "bytes": 13423
+      "sha256": "ac2f118e9d78cdd05adeadcc2cff8e9430e223ccee20ff6d24f945c66c9e281c",
+      "bytes": 16683
     },
     "app/schwab_adapter.py": {
       "sha256": "02d0ffed1891bf8512f84272e6305e19984c4ebaac14f7ec6b4014780ea2464c",
       "bytes": 3646
     },
     "app/server.py": {
-      "sha256": "2d61d49b4713d0e46dd0419bb8447ad6302208b3429649ea9b3c25ebbdea6312",
-      "bytes": 381722
+      "sha256": "c1059f6e19796a5106182981f23acc421098a1c28102bf7d44d97a57e51d5784",
+      "bytes": 389897
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",

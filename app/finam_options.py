@@ -9,6 +9,7 @@ State is served by GET /api/admin/options; Telegram notifications fire on
 every theoretical-price change and on executions (via set_notifier).
 """
 import asyncio
+import datetime
 import json
 import os
 import threading
@@ -363,3 +364,88 @@ def run_loop() -> None:
             backoff = min(backoff * 2, 30.0)
         else:
             time.sleep(2.0)
+
+
+# --- MOEX session status via Finam Schedule API (broker cards) ---
+_schedule_lock = threading.Lock()
+_schedule_cache: Dict[str, Any] = {'at': 0.0, 'sessions': []}
+_SCHEDULE_TTL = 3600.0
+_TRADING_TYPES = ('EARLY_TRADING', 'CORE_TRADING', 'LATE_TRADING')
+_MSK = datetime.timezone(datetime.timedelta(hours=3))
+
+
+def _fetch_schedule() -> List[dict]:
+    import urllib.parse
+    jwt = _auth()
+    # Venue-level FORTS schedule (all MOEX derivatives share session times).
+    sym = urllib.parse.quote('SF645BO7@RTSX', safe='')
+    d = _http_json(f'{API_BASE}/v1/assets/{sym}/schedule', token=jwt)
+    return list(d.get('sessions') or [])
+
+
+def _iso_to_msk(s: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(str(s).replace('Z', '+00:00')).astimezone(_MSK)
+
+
+def get_moex_session() -> Dict[str, str]:
+    """Live MOEX session status + hours string (cache1h, stale-on-error).
+
+    Status is always computed from the API schedule (weekend special
+    sessions show open when the exchange opens them). Weekend day windows
+    are appended to the hours string when present in the rolling ~72h
+    horizon; otherwise those days simply have no suffix.
+    """
+    with _schedule_lock:
+        stale = time.time() - float(_schedule_cache['at'] or 0) > _SCHEDULE_TTL
+        if stale:
+            try:
+                _schedule_cache['sessions'] = _fetch_schedule()
+                _schedule_cache['at'] = time.time()
+            except Exception:
+                if not _schedule_cache['sessions']:
+                    raise
+                # Refresh failed: keep stale data, retry in60s.
+                _schedule_cache['at'] = time.time() - _SCHEDULE_TTL + 60
+    sessions = _schedule_cache['sessions']
+
+    now = datetime.datetime.now(_MSK)
+    status = 'closed'
+    trading: List[tuple] = []
+    all_dates: set = set()
+    for s in sessions:
+        i = s.get('interval') or {}
+        try:
+            st = _iso_to_msk(i['start_time'])
+            en = _iso_to_msk(i['end_time'])
+        except Exception:
+            continue
+        all_dates.add(st.date())
+        all_dates.add(en.date())
+        if s.get('type') in _TRADING_TYPES:
+            trading.append((st, en))
+            if st <= now < en:
+                status = 'open'
+
+    if not trading:
+        return {'status': status, 'hours': '', 'source': 'finam-schedule'}
+
+    parts = [f"{min(x[0] for x in trading).strftime('%H:%M')}-"
+             f"{max(x[1] for x in trading).strftime('%H:%M')}"]
+    for day_abbr, ru in (('Sat', 'сб'), ('Sun', 'вс')):
+        day_windows = [(st, en) for st, en in trading if st.strftime('%a') == day_abbr]
+        if day_windows:
+            parts.append(f"{ru} {min(w[0] for w in day_windows).strftime('%H:%M')}-"
+                         f"{max(w[1] for w in day_windows).strftime('%H:%M')}")
+        else:
+            # Day visible in horizon but no trading session → definitely off.
+            horizon_days = {d.strftime('%a') for d in all_dates}
+            if day_abbr in horizon_days:
+                parts.append(f"{ru} off")
+    return {'status': status, 'hours': ' · '.join(parts), 'source': 'finam-schedule'}
+
+
+def warm_schedule() -> None:
+    try:
+        get_moex_session()
+    except Exception:
+        pass
