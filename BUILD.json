@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16-045",
-  "builtAt": "2026-12-16T15:21:03.850590+00:00",
+  "version": "2026.12.16-046",
+  "builtAt": "2026-12-16T15:52:14.388261+00:00",
   "fileCount": 20,
   "files": {
     ".env.example": {
@@ -8,20 +8,20 @@
       "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "22657670bb610080874c07e5edf69e06b26ce1d43f6e9a291e11c860705ddc97",
-      "bytes": 82515
+      "sha256": "9e1db1656b1bc7d0b57a5305ce6790f78f391ae54354b5b4033f6c03a3a3fcd3",
+      "bytes": 84060
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
     "VERSION": {
-      "sha256": "6331aadb3b1ab4cd2099f4b1de0030302bee3e7ff7bc3a1932cc0c92fa8d516c",
+      "sha256": "f5e1692aff7ccf6b42b31b4024b5816682c32754df5a7901f4d47e95ed4eda53",
       "bytes": 15
     },
     "app/analytics.py": {
-      "sha256": "5128935a2a87e0d2af21e614dba1a782c32f121cf751a1f22a88e6747762fd57",
-      "bytes": 136224
+      "sha256": "a8c216db8b50ceefb2190f378832e32f505bc43997e3cd3573bd227518ac8efc",
+      "bytes": 147726
     },
     "app/bingx_adapter.py": {
       "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
@@ -52,8 +52,8 @@
       "bytes": 3646
     },
     "app/server.py": {
-      "sha256": "b2e0fa79f31e5cbe63280038428e72bb918bd64b8107f987371b3299fc4e327f",
-      "bytes": 390585
+      "sha256": "169f99b4b3be23d099f483774cb0d9e3d07136eceeef21ce463d23844e7910c3",
+      "bytes": 397296
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
@@ -76,8 +76,8 @@
       "bytes": 9451
     },
     "scripts/reconcile_open_lots.py": {
-      "sha256": "0fc4f7632c9099967bc29832f834c26dcd65c8862edc59dcb1d2044b09449dc0",
-      "bytes": 6837
+      "sha256": "09cd71efc46b4ef28c46ff55981acf0f693fdc18422a5e7401f9c9e61092fff8",
+      "bytes": 1293
     },
     "webhook-router.service.example": {
       "sha256": "4d74b9e233d97c66a8a6798f5677eb75daecce79c691e74df747f3c2419fa4da",

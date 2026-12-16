@@ -45,7 +45,7 @@ from execution import (
     risk_sync_target_isolated,
     risk_sync_window_pct,
 )
-from analytics import analytics_overview, init_analytics_db, last_fill_observed_at, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income, sync_funding_income
+from analytics import analytics_overview, init_analytics_db, last_fill_observed_at, performance_stats, record_execution_analytics, rebuild_analytics, rebuild_analytics_today, sync_account_fills, sync_exchange_fills, sync_exchange_income, sync_funding_income, reconcile_exchange_fills, reconcile_status, start_reconcile, verify_lots_vs_exchange
 from settings import (
     ALOR_API_BASE_URL,
     ALOR_CONFIG_PATH,
@@ -2138,7 +2138,7 @@ button[disabled]{opacity:.65;cursor:wait}
 .ok{color:#86efac}.bad{color:#fca5a5}
 </style></head><body>
 <div class='panel'><div class='nav'><a href='/'>admin</a><a href='/settings'>settings</a><a href='/journal'>journal</a>{RT_TRADE_NAV_HTML}<a href='/logout'>logout</a></div><h2 style='margin-bottom:6px;'>Эффективность сделок</h2><div class='muted'>Страница читает только готовые данные из SQLite, без пересчёта истории на старте сервера и без rebuild аналитики при открытии. Все времена на этой странице показаны в MSK.</div></div>
-<div class='panel'><div style='display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;'><div id='status' class='muted'>Загрузка…</div><div style='display:flex;flex-direction:column;align-items:flex-end;gap:6px;'><div style='display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;'><button id='rebuildTodayBtn' type='button' onclick='rebuildTodayAnalytics()'>Rebuild today only</button><button id='rebuildBtn' type='button' onclick='rebuildAnalytics()'>Rebuild all analytics</button></div><div id='rebuildStatus' class='muted'>Today-only rebuild честно восстанавливает стартовый state до 00:00 MSK и затем пересчитывает текущий день. Full rebuild пересобирает всю производную аналитику.</div></div></div><div id='meta' class='grid' style='margin-top:12px;'></div></div>
+<div class='panel'><div style='display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;'><div id='status' class='muted'>Загрузка…</div><div style='display:flex;flex-direction:column;align-items:flex-end;gap:6px;'><div style='display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;'><button id='rebuildTodayBtn' type='button' onclick='rebuildTodayAnalytics()'>Rebuild today only</button><button id='rebuildBtn' type='button' onclick='rebuildAnalytics()'>Rebuild all analytics</button><button id='reconcileBtn' type='button' onclick='reconcileExchange()'>Перечитать сделки с биржи</button><button id='verifyLotsBtn' type='button' onclick='verifyLots()'>Сверить лоты с биржей</button></div><div id='rebuildStatus' class='muted'>Today-only rebuild честно восстанавливает стартовый state до 00:00 MSK и затем пересчитывает текущий день. Full rebuild пересобирает всю производную аналитику из локальных fills. «Перечитать сделки» ходит на биржу (bingx): стирает fills+лоты символов и заново импортирует историю (фон, несколько минут); «Сверить» — read-only сверка лотов с живыми позициями.</div><div id='reconcileStatus' class='muted' style='margin-top:6px;'></div></div></div><div id='meta' class='grid' style='margin-top:12px;'></div></div>
 <div class='panel'><h3 style='margin-top:0;'>Полная статистика</h3><div class='muted' style='margin-bottom:8px;'>Доходность, винрейт и профит-фактор по закрытым round-trips. <b>Alor/Finam</b> — cash = пункты × cash_step = <b>RUB</b>; <b>BingX</b> — <b>USDT</b>. Валюты не смешиваются. Итоговая атрибуция P&amp;L — по <b>инструменту</b> (symbol); канал tv / manual / quick — отдельно.</div>
 <div style='display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;'><span class='muted'>Брокеры:</span>
 <label style='cursor:pointer;'><input type='checkbox' class='broker-filter' value='alor' checked onchange='reloadStats()'> alor</label>
@@ -2211,6 +2211,54 @@ async function rebuildAnalytics(){
     status.innerHTML=`<span class='bad'>Full rebuild failed</span> · ${esc(err.message || err)}`;
   }finally{
     setRebuildBusy(false);
+  }
+}
+async function reconcileExchange(){
+  const st=document.getElementById('reconcileStatus');
+  const btn=document.getElementById('reconcileBtn');
+  if(!window.confirm('Перечитать сделки bingx с биржи? Fills и лоты всех символов будут пересобраны (фоном, несколько минут).')) return;
+  btn.disabled=true;
+  st.textContent='Запуск…';
+  try{
+    const res=await fetch('/api/effectiveness-reconcile',{method:'POST',headers:{'Accept':'application/json'}});
+    const data=await res.json();
+    if(!res.ok || !data.ok){throw new Error(data.error||('HTTP '+res.status));}
+    const poll=async()=>{
+      try{
+        const r=await fetch('/api/effectiveness-reconcile-status',{method:'POST',headers:{'Accept':'application/json'}});
+        const s=await r.json();
+        let html='<b>reconcile ['+esc(s.state)+']</b>';
+        if(s.startedAt){html+=' · started '+esc(s.startedAt);}
+        if(s.lines && s.lines.length){html+='<br>'+s.lines.map(esc).join('<br>');}
+        if(s.error){html+='<br><span class="bad">'+esc(s.error)+'</span>';}
+        st.innerHTML=html;
+        if(s.state==='running'){setTimeout(poll,4000);return;}
+        if(s.state==='done'){st.innerHTML=html+'<br><span class="ok">Готово</span>';}
+      }catch(e){
+        st.innerHTML='<span class="bad">poll failed</span> '+esc(e.message||e);
+      }
+      btn.disabled=false;
+    };
+    await poll();
+  }catch(err){
+    st.innerHTML='<span class="bad">failed</span> '+esc(err.message||err);
+    btn.disabled=false;
+  }
+}
+async function verifyLots(){
+  const st=document.getElementById('reconcileStatus');
+  const btn=document.getElementById('verifyLotsBtn');
+  btn.disabled=true;
+  st.textContent='Сверка с биржей…';
+  try{
+    const res=await fetch('/api/effectiveness-verify-lots',{method:'POST',headers:{'Accept':'application/json'}});
+    const data=await res.json();
+    if(!res.ok){throw new Error(data.error||('HTTP '+res.status));}
+    st.innerHTML='<b>Сверка лотов vs позиции биржи</b><br>'+(data.lines||[]).map(esc).join('<br>');
+  }catch(err){
+    st.innerHTML='<span class="bad">failed</span> '+esc(err.message||err);
+  }finally{
+    btn.disabled=false;
   }
 }
 function perfCards(overall, openLots, period, incomeByAsset){
@@ -7230,6 +7278,28 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json(500, {'error': 'analytics_rebuild_today_failed', 'details': str(e)})
 
+        if self.path == '/api/effectiveness-reconcile':
+            # Re-read fills from the exchange and rebuild open_lots (background).
+            if not _has_permission(current_user, 'canViewJournal'):
+                return self._json(403, {'error': 'forbidden'})
+            try:
+                return self._json(200, start_reconcile())
+            except Exception as e:
+                return self._json(500, {'error': 'reconcile_start_failed', 'details': str(e)})
+
+        if self.path == '/api/effectiveness-reconcile-status':
+            if not _has_permission(current_user, 'canViewJournal'):
+                return self._json(403, {'error': 'forbidden'})
+            return self._json(200, reconcile_status())
+
+        if self.path == '/api/effectiveness-verify-lots':
+            if not _has_permission(current_user, 'canViewJournal'):
+                return self._json(403, {'error': 'forbidden'})
+            try:
+                return self._json(200, {'lines': verify_lots_vs_exchange()})
+            except Exception as e:
+                return self._json(500, {'error': 'verify_failed', 'details': str(e)})
+
         if self.path == '/users/create':
             if not _has_permission(current_user, 'canManageUsers'):
                 return self._json(403, {'error': 'forbidden'})
@@ -7957,6 +8027,50 @@ def main():
     except Exception as _cal_err:
         append_journal({'time': _utcnow_iso(), 'kind': 'calendar-events',
                         'status': 'error', 'details': f'start failed: {_cal_err}'})
+    # Daily full exchange resync with missed-day catch-up: exchanges keep only
+    # ~7d of fill history — trades/commissions/funding must be re-read daily or
+    # a skipped day becomes a permanent gap. Hourly check: run when the last
+    # successful resync is ≥22h old (or never / after downtime → run at boot).
+    def _daily_resync_loop() -> None:
+        while True:
+            try:
+                from analytics import full_exchange_resync, last_resync_at, mark_resync_done
+                last = last_resync_at()
+                due = True
+                if last:
+                    try:
+                        last_dt = datetime.fromisoformat(last)
+                        if last_dt.tzinfo is None:
+                            from zoneinfo import ZoneInfo
+                            last_dt = last_dt.replace(tzinfo=ZoneInfo('Europe/Moscow'))
+                        age_h = (datetime.now(last_dt.tzinfo) - last_dt).total_seconds() / 3600.0
+                        due = age_h >= 22.0
+                    except Exception:
+                        due = True
+                if due:
+                    res = full_exchange_resync()
+                    fills = res.get('fills') or []
+                    income = res.get('income') or []
+                    all_lines = fills + income
+                    blocking = [ln for ln in all_lines
+                                if ('FAILED' in ln or 'SKIP (fetch' in ln)]
+                    issues = [ln for ln in all_lines
+                              if ('MISMATCH' in ln or 'FAILED' in ln or 'SKIP (fetch' in ln)]
+                    if not blocking:
+                        mark_resync_done()
+                    append_journal({
+                        'time': _utcnow_iso(),
+                        'kind': 'daily-resync',
+                        'status': 'error' if blocking else ('warning' if issues else 'ok'),
+                        'details': f'fills_lines={len(fills)} income_lines={len(income)}'
+                                   + (f' issues={len(issues)}: ' + '; '.join(issues[:3]) if issues else '')
+                                   + ('' if not blocking else ' | NOT marked done — will retry'),
+                    })
+            except Exception as _dr_err:
+                append_journal({'time': _utcnow_iso(), 'kind': 'daily-resync',
+                                'status': 'error', 'details': str(_dr_err)[:250]})
+            time.sleep(3600)  # re-check hourly; runs when ≥22h since last success
+    threading.Thread(target=_daily_resync_loop, daemon=True, name='daily-resync').start()
     threading.Thread(target=_trade_sync_loop, args=('alor',), daemon=True, name='trade-sync-alor').start()
     threading.Thread(target=_bingx_risk_sync_loop, name='risk-sync-bingx', daemon=True).start()
     threading.Thread(target=_bybit_risk_sync_loop, name='risk-sync-bybit', daemon=True).start()

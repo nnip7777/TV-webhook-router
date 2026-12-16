@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from settings import ANALYTICS_DB_PATH
@@ -3139,3 +3139,291 @@ def _to_int(value: Any) -> int:
         return int(value)
     except Exception:
         return 0
+
+
+# ---- Exchange reconcile: re-read fills from BingX and rebuild open_lots ----
+# (fills table is the INPUT; "Rebuild all analytics" only recomputes DERIVED
+# data from local fills — this refreshes the input itself from the exchange.)
+
+_RECON_CHUNK_MS = 7 * 24 * 3600 * 1000
+_RECON_MAX_WINDOW_MS = 90 * 24 * 3600 * 1000
+_reconcile_lock = threading.Lock()
+_reconcile_status: Dict[str, Any] = {
+    'state': 'idle', 'lines': [], 'startedAt': '', 'finishedAt': '', 'error': '',
+}
+
+
+def reconcile_status() -> Dict[str, Any]:
+    with _reconcile_lock:
+        return json.loads(json.dumps(_reconcile_status))
+
+
+def _reconcile_set(**kw: Any) -> None:
+    with _reconcile_lock:
+        _reconcile_status.update(kw)
+
+
+def _recon_min_start_ms(symbol: str) -> int:
+    conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+    try:
+        row = conn.execute(
+            'SELECT MIN(opened_at) FROM open_lots WHERE broker=? AND symbol=?',
+            ('bingx', symbol),
+        ).fetchone()
+    finally:
+        conn.close()
+    now_ms = int(time.time() * 1000)
+    floor_ms = now_ms - _RECON_MAX_WINDOW_MS
+    if row and row[0]:
+        try:
+            t = datetime.fromisoformat(str(row[0]))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=LOCAL_TZ)
+            return max(int(t.timestamp() * 1000) - 24 * 3600 * 1000, floor_ms)
+        except Exception:
+            pass
+    return floor_ms
+
+
+def _bingx_fill_chunks(symbol: str, start_ms: int, end_ms: int) -> List[Dict[str, Any]]:
+    """Fills newest→oldest in7d chunks; stop after2 consecutive empties.
+
+    Raises on API errors (rate limit etc.) — caller must NOT wipe on failure.
+    """
+    from bingx_adapter import BingXBroker
+    client = BingXBroker(testnet=False)
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    e = end_ms
+    empty_streak = 0
+    while e > start_ms:
+        s = max(e - _RECON_CHUNK_MS, start_ms)
+        payload = client.get_all_fill_orders(symbol, s, e)
+        if (payload or {}).get('code') not in (0, '0', None):
+            raise RuntimeError(f"fills API: code={payload.get('code')} msg={payload.get('msg')}")
+        rows = ((payload.get('data') or {}).get('fill_orders') or [])
+        for row in rows:
+            fill = _normalize_broker_fill_row('bingx', row, default_symbol=symbol, default_venue='swap')
+            if not fill:
+                continue
+            fid = str(fill.get('fill_id') or '')
+            if fid in seen:
+                continue
+            seen.add(fid)
+            out.append(fill)
+        empty_streak = empty_streak + 1 if not rows else 0
+        if empty_streak >= 2:
+            break
+        e = s
+        time.sleep(5.0)  # fills endpoint rate limit is tight
+    out.sort(key=lambda f: str(f.get('observed_at') or ''))
+    return out
+
+
+def _bingx_positions_map() -> Dict[str, Dict[str, float]]:
+    from bingx_adapter import BingXBroker
+    client = BingXBroker(testnet=False)
+    resp = client.get_positions() or {}
+    exch: Dict[str, Dict[str, float]] = {}
+    for p in resp.get('data') or []:
+        try:
+            amt = float(p.get('positionAmt') or 0)
+        except (TypeError, ValueError):
+            continue
+        if amt:
+            exch.setdefault(str(p.get('symbol')), {})[str(p.get('positionSide'))] = amt
+    return exch
+
+
+def reconcile_exchange_fills(broker: str = 'bingx', symbols: Optional[List[str]] = None) -> List[str]:
+    """Wipe+re-import fills for symbols from the exchange (canonical import path).
+
+    Guards: fetch failure / empty fills → lots untouched. Post-check: lots vs
+    exchange positions (MISMATCH flagged). Progress published to reconcile_status.
+    """
+    if str(broker).lower() != 'bingx':
+        raise ValueError('reconcile: only bingx is implemented')
+    if symbols is None:
+        conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+        try:
+            symbols = [r[0] for r in conn.execute(
+                'SELECT DISTINCT symbol FROM open_lots WHERE broker=?', (broker,),
+            ).fetchall()]
+        finally:
+            conn.close()
+    exch = _bingx_positions_map()
+    now_ms = int(time.time() * 1000)
+    lines: List[str] = []
+    for sym in symbols:
+        try:
+            fills = _bingx_fill_chunks(sym, _recon_min_start_ms(sym), now_ms)
+        except Exception as ex:
+            lines.append(f'{sym}: SKIP (fetch failed, lots untouched) — {ex}')
+            _reconcile_set(lines=list(lines))
+            continue
+        if not fills:
+            exp = exch.get(sym, {})
+            if not exp:
+                # Exchange flat → lots must be empty (fills beyond API history).
+                with _DB_LOCK:
+                    with _db() as conn:
+                        before = conn.execute(
+                            'SELECT COUNT(*) AS n FROM open_lots WHERE broker=? AND symbol=?',
+                            (broker, sym),
+                        ).fetchone()['n']
+                        conn.execute('DELETE FROM open_lots WHERE broker=? AND symbol=?', (broker, sym))
+                lines.append(f'{sym}: STALE-CLEARED (exchange flat, fills unavailable) lots {before}→0')
+                _reconcile_set(lines=list(lines))
+                continue
+            lines.append(f'{sym}: SKIP (no fills but position OPEN — lots untouched)')
+            _reconcile_set(lines=list(lines))
+            continue
+        try:
+            with _DB_LOCK:
+                with _db() as conn:
+                    before = conn.execute(
+                        'SELECT COUNT(*) AS n FROM open_lots WHERE broker=? AND symbol=?',
+                        (broker, sym),
+                    ).fetchone()['n']
+                    conn.execute('DELETE FROM open_lots WHERE broker=? AND symbol=?', (broker, sym))
+                    conn.execute('DELETE FROM fills WHERE broker=? AND symbol=?', (broker, sym))
+                    imported, skipped = _import_normalized_fills(conn, broker, fills)
+                    _set_sync_state(
+                        conn, f'{broker}:{sym}',
+                        last_synced_at=datetime.now(LOCAL_TZ).isoformat(),
+                        last_imported=int(imported),
+                    )
+        except Exception as ex:
+            lines.append(f'{sym}: FAILED (rolled back) — {ex}')
+            _reconcile_set(lines=list(lines))
+            continue
+        conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+        try:
+            qty = dict(conn.execute(
+                'SELECT side, COALESCE(SUM(remaining_qty),0) FROM open_lots '
+                'WHERE broker=? AND symbol=? GROUP BY side',
+                (broker, sym),
+            ).fetchall())
+        finally:
+            conn.close()
+        exp = exch.get(sym, {})
+        ok_l = abs(float(qty.get('buy', 0)) - float(exp.get('LONG', 0))) < 1e-3
+        ok_s = abs(float(qty.get('sell', 0)) - float(exp.get('SHORT', 0))) < 1e-3
+        flag = 'OK' if (ok_l and ok_s) else 'MISMATCH!'
+        lines.append(
+            f'{sym}: fills={len(fills)} imported={imported} lots_before={before} | '
+            f'lots buy={qty.get("buy", 0)} sell={qty.get("sell", 0)} | '
+            f'exch LONG={exp.get("LONG", 0)} SHORT={exp.get("SHORT", 0)} | {flag}'
+        )
+        _reconcile_set(lines=list(lines))
+        time.sleep(2.0)
+    return lines
+
+
+def start_reconcile(broker: str = 'bingx') -> Dict[str, Any]:
+    with _reconcile_lock:
+        if _reconcile_status.get('state') == 'running':
+            return {'ok': False, 'error': 'already_running'}
+        _reconcile_status.update({
+            'state': 'running', 'lines': [],
+            'startedAt': datetime.now(LOCAL_TZ).isoformat(),
+            'finishedAt': '', 'error': '',
+        })
+
+    def _worker() -> None:
+        try:
+            lines = reconcile_exchange_fills(broker)
+            _reconcile_set(state='done', finishedAt=datetime.now(LOCAL_TZ).isoformat(), lines=lines)
+        except Exception as e:
+            _reconcile_set(state='error', finishedAt=datetime.now(LOCAL_TZ).isoformat(),
+                           error=str(e)[:300])
+
+    threading.Thread(target=_worker, daemon=True, name='lots-reconcile').start()
+    return {'ok': True}
+
+
+def verify_lots_vs_exchange(broker: str = 'bingx') -> List[str]:
+    """Read-only: open_lots sums vs live exchange positions (all symbols)."""
+    exch = _bingx_positions_map()
+    conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+    try:
+        lots = {
+            r[0]: {'buy': float(r[1] or 0), 'sell': float(r[2] or 0)}
+            for r in conn.execute(
+                'SELECT symbol, '
+                'SUM(CASE WHEN side="buy" THEN remaining_qty ELSE 0 END), '
+                'SUM(CASE WHEN side="sell" THEN remaining_qty ELSE 0 END) '
+                'FROM open_lots WHERE broker=? GROUP BY symbol',
+                (broker,),
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    symbols = sorted(set(lots) | set(exch))
+    lines: List[str] = []
+    for sym in symbols:
+        lq = lots.get(sym, {'buy': 0, 'sell': 0})
+        exp = exch.get(sym, {})
+        el, es = float(exp.get('LONG', 0)), float(exp.get('SHORT', 0))
+        ok = abs(lq['buy'] - el) < 1e-3 and abs(lq['sell'] - es) < 1e-3
+        if not lots.get(sym) and not exp:
+            continue
+        lines.append(
+            f'{sym}: lots buy={lq["buy"]} sell={lq["sell"]} | '
+            f'exch LONG={el} SHORT={es} | {"OK" if ok else "MISMATCH!"}'
+        )
+    return lines or ['нет данных: лоты и позиции пусты']
+
+
+# ---- Daily full resync (exchange keeps only ~7d of fills) ----
+
+_RESYNC_STATE_KEY = 'resync:bingx'
+
+
+def last_resync_at() -> str:
+    """ISO timestamp of the last successful full resync ('' = never)."""
+    try:
+        return str(_sync_since_iso(_RESYNC_STATE_KEY) or '')
+    except Exception:
+        return ''
+
+
+def mark_resync_done() -> None:
+    with _DB_LOCK:
+        with _db() as conn:
+            _set_sync_state(
+                conn, _RESYNC_STATE_KEY,
+                last_synced_at=datetime.now(LOCAL_TZ).isoformat(),
+                last_imported=0,
+            )
+
+
+def full_exchange_resync() -> Dict[str, Any]:
+    """Full pass while exchange history (~7d) still covers the gap:
+    1) fills → open_lots (wipe+reimport, exchange = truth);
+    2) income per symbol: REALIZED_PNL / TRADING_FEE / FUNDING_FEE (комиссии и
+       фандинги) for every symbol with lots or an open position.
+    """
+    fill_lines = reconcile_exchange_fills('bingx')
+    symbols = set(_bingx_positions_map().keys())
+    conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+    try:
+        symbols |= {r[0] for r in conn.execute(
+            'SELECT DISTINCT symbol FROM open_lots WHERE broker=?', ('bingx',)
+        ).fetchall()}
+    finally:
+        conn.close()
+    income_lines: List[str] = []
+    for sym in sorted(symbols):
+        try:
+            r = sync_exchange_income('bingx', sym, lookback_hours=24 * 8)
+            if isinstance(r, dict) and r.get('error'):
+                income_lines.append(f'{sym}: income error — {r.get("error")}')
+            else:
+                income_lines.append(
+                    f'{sym}: income imported={int((r or {}).get("imported") or 0)}'
+                )
+        except Exception as ex:
+            income_lines.append(f'{sym}: income FAILED — {ex}')
+        time.sleep(1.0)
+    return {'fills': fill_lines, 'income': income_lines}
