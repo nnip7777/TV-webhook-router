@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16-046",
-  "builtAt": "2026-12-16T15:52:14.388261+00:00",
+  "version": "2026.12.16-047",
+  "builtAt": "2026-12-17T11:43:27.307113+00:00",
   "fileCount": 20,
   "files": {
     ".env.example": {
@@ -8,20 +8,20 @@
       "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "9e1db1656b1bc7d0b57a5305ce6790f78f391ae54354b5b4033f6c03a3a3fcd3",
-      "bytes": 84060
+      "sha256": "07d9bcdb6b2583c7342f2371a890e0e20f4a6662801a9201fe77a1336a723c07",
+      "bytes": 85603
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
     "VERSION": {
-      "sha256": "f5e1692aff7ccf6b42b31b4024b5816682c32754df5a7901f4d47e95ed4eda53",
+      "sha256": "594d26a7cb1c96bc52ab23d206a8084a1cad97ac9774a5f07ed1102d1949e266",
       "bytes": 15
     },
     "app/analytics.py": {
-      "sha256": "a8c216db8b50ceefb2190f378832e32f505bc43997e3cd3573bd227518ac8efc",
-      "bytes": 147726
+      "sha256": "427a5b1cc37927e6a6b2248788cb403d45e4941d9359d8c1d39dd76320fa99cc",
+      "bytes": 149544
     },
     "app/bingx_adapter.py": {
       "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
@@ -36,8 +36,8 @@
       "bytes": 12163
     },
     "app/execution.py": {
-      "sha256": "dd55114146177f77b80f57c048acfccf2d1d872f73f8c6fbb2ccce6039e691c3",
-      "bytes": 230989
+      "sha256": "985847484adebfc76a49b43b24e4b95740c22d7352beb7120c57fc31ab55a4b9",
+      "bytes": 232327
     },
     "app/finam_adapter.py": {
       "sha256": "dba8018707f2a094abee3504d20d730938eefc0d31a47928141cffa6056daf24",
@@ -52,8 +52,8 @@
       "bytes": 3646
     },
     "app/server.py": {
-      "sha256": "169f99b4b3be23d099f483774cb0d9e3d07136eceeef21ce463d23844e7910c3",
-      "bytes": 397296
+      "sha256": "b2728b7a087fcda75702f0d17760328d2b6cc16a06d7f52e2baeb9ba62797e3d",
+      "bytes": 398422
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",

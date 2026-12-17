@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from analytics import (
     bars_since_last_fill,
+    flip_income_components,
     hours_since_last_fill,
     last_fill_price,
 )
@@ -280,20 +281,22 @@ def flip_close_net_pnl(
     fee_source: str = '',
     price_pnl: float | None = None,
     settled_funding: float = 0.0,
+    realized_fixes: Any = None,
+    paid_fees: Any = None,
 ) -> Dict[str, Any]:
-    """PnL components for keep/close on flip.
+    """PnL components for keep/close on flip — five Settings toggles.
 
-    finalPnl — THE gate (Settings FLIP_CLOSE_* flags, default = «close only
-    profitable by final PnL: count entry+exit fees, count funding loss, treat
-    funding profit as extra»):
-      price_pnl (or upnl when not given)
-      − [FLIP_CLOSE_COUNT_FEES] entry + exit fees
-      ± funding_total (accrued = upnl − price_pnl + settled records), where
-        funding > 0 added only if FLIP_CLOSE_COUNT_FUNDING_PROFIT (default off),
-        funding < 0 added only if FLIP_CLOSE_COUNT_FUNDING_LOSS (default on).
-    netPnl = upnl − entry − exit — journal context.
-    Exit rate: live exchange taker fee, fallback Settings FLIP_FEE_RATE_PCT.
-    Unknown upnl → decisionPnl/netPnl/finalPnl None (fails toward close).
+    finalPnl = price part (upnl of the remaining leg)
+      + [FLIP_CLOSE_COUNT_REALIZED_LOSS]  min(realized_fixes,0)   — чистые
+      + [FLIP_CLOSE_COUNT_REALIZED_PROFIT] max(realized_fixes,0)   фиксации
+        (income REALIZED_PNL since open: close-price only, no fees)
+      − [FLIP_CLOSE_COUNT_FEES] paid fees (income TRADING_FEE since open;
+        fallback: entry estimate qty×rate) + exit-fee estimate of the remainder
+      ± funding_total (settled + accrued), gated by
+        FLIP_CLOSE_COUNT_FUNDING_LOSS (default on) /
+        FLIP_CLOSE_COUNT_FUNDING_PROFIT (default off).
+    None component → legacy fallback (no income rows since open).
+    Unknown upnl → finalPnl None (fails toward close).
     """
     upnl_known = True
     try:
@@ -309,16 +312,25 @@ def flip_close_net_pnl(
         notional_abs = abs(float(notional or 0))
     except (TypeError, ValueError):
         notional_abs = 0.0
+    try:
+        fixes = float(realized_fixes) if realized_fixes is not None else None
+    except (TypeError, ValueError):
+        fixes = None
+    try:
+        paid = abs(float(paid_fees)) if paid_fees is not None else None
+    except (TypeError, ValueError):
+        paid = None
     if fee_rate_pct is None:
         rate_pct, source = fetch_taker_fee_rate_pct(broker, symbol=symbol, client=client)
     else:
         rate_pct = max(0.0, float(fee_rate_pct))
         source = fee_source or 'explicit'
     exit_fee = notional_abs * rate_pct / 100.0
+    fees_component = paid if paid is not None else entry
     decision = (upnl - exit_fee) if upnl_known else None
     net = (upnl - entry - exit_fee) if upnl_known else None
 
-    # finalPnl (Settings-gated) — price part + funding split by sign.
+    # finalPnl (Settings-gated) — the five components above.
     if not upnl_known:
         final: float | None = None
         price_part = None
@@ -328,8 +340,13 @@ def flip_close_net_pnl(
         accrued = (upnl - price_part) if price_pnl is not None else 0.0
         funding_total = float(settled_funding or 0.0) + accrued
         final = price_part
+        if fixes is not None:
+            if fixes < 0 and env_bool('FLIP_CLOSE_COUNT_REALIZED_LOSS', True):
+                final += fixes
+            elif fixes > 0 and env_bool('FLIP_CLOSE_COUNT_REALIZED_PROFIT', True):
+                final += fixes
         if env_bool('FLIP_CLOSE_COUNT_FEES', True):
-            final -= entry + exit_fee
+            final -= fees_component + exit_fee
         if funding_total > 0:
             if env_bool('FLIP_CLOSE_COUNT_FUNDING_PROFIT', False):
                 final += funding_total
@@ -340,6 +357,8 @@ def flip_close_net_pnl(
         'upnl': upnl,
         'upnlUnknown': not upnl_known,
         'entryFees': entry,
+        'paidFees': paid,
+        'realizedFixes': fixes,
         'exitFeeEst': exit_fee,
         'feeRatePct': rate_pct,
         'feeSource': source,
@@ -1724,11 +1743,15 @@ async def _execute_bybit(payload: Dict[str, Any], destination: Dict[str, Any]) -
                     flip_entry_fees_est(opposite_notional, broker=broker, symbol=symbol, client=client)
                     if target_mode_close_then_open else 0.0
                 )
+                _flip_income = (flip_income_components(broker, symbol, opposite_open_ms)
+                                if opposite_open_ms else {})
                 opposite_net = flip_close_net_pnl(
                     opposite_upnl, opposite_entry_fees, opposite_notional,
                     broker=broker, symbol=symbol, client=client,
                     price_pnl=(opposite_price_acc if opposite_price_seen else None),
                     settled_funding=position_funding_pnl(broker, symbol, opposite_open_ms) if opposite_open_ms else 0.0,
+                    realized_fixes=_flip_income.get('realized'),
+                    paid_fees=_flip_income.get('fees'),
                 )
                 request_payload['oppositeNetPnl'] = opposite_net
                 keep_opposite = bool(
@@ -3494,11 +3517,15 @@ async def _execute_bingx(payload: Dict[str, Any], destination: Dict[str, Any]) -
                             None, qty=opposite_qty_f, entry_price=opposite_avg,
                             broker=broker, symbol=symbol, client=client,
                         )
+                        _flip_income = (flip_income_components(broker, symbol, opposite_open_ms)
+                                        if opposite_open_ms else {})
                         opposite_net = flip_close_net_pnl(
                             opposite_upnl, opposite_entry_fees, opposite_notional,
                             broker=broker, symbol=symbol, client=client,
                             price_pnl=opposite_price_pnl,
                             settled_funding=position_funding_pnl(broker, symbol, opposite_open_ms) if opposite_open_ms else 0.0,
+                            realized_fixes=_flip_income.get('realized'),
+                            paid_fees=_flip_income.get('fees'),
                         )
                         request_payload['oppositeNetPnl'] = opposite_net
                         cross_enabled = bool(cross_cell)

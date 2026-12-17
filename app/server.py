@@ -243,9 +243,11 @@ SETTINGS_FIELDS = [
     {'key': 'TELEGRAM_BOT_TOKEN', 'label': 'Telegram bot token', 'section': 'telegram', 'type': 'password'},
     {'key': 'TELEGRAM_CHAT_ID', 'label': 'Telegram chat ID', 'section': 'telegram', 'type': 'text'},
     {'key': 'FLIP_CLOSE_ONLY_PROFITABLE', 'label': 'закрывать только прибыльные по итоговому PnL', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Гейт keep/close на flip (Bybit+BingX): закрывать только если итоговый PnL ≥ 0; выкл → закрывать всегда. Итоговый PnL = цена − комиссии ± фандинг (см. флаги ниже).'},
-    {'key': 'FLIP_CLOSE_COUNT_FEES', 'label': 'учитывать комиссии (entry+exit) в итоговом PnL', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Вычитать комиссии открытия и закрытия из итогового PnL гейта.'},
+    {'key': 'FLIP_CLOSE_COUNT_FEES', 'label': 'учитывать комиссии (итоговом PnL)', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Комиссии: все уплаченные с открытия позиции (income TRADING_FEE; если данных нет — оценка entry по позиции) + оценка будущего выхода остатка. Выкл → комиссии не участвуют.'},
     {'key': 'FLIP_CLOSE_COUNT_FUNDING_PROFIT', 'label': 'учитывать прибыль по фандингу', 'section': 'common', 'type': 'bool', 'default': 'false', 'help': 'Положительный фандинг добавляет к итоговому PnL. Выкл (дефолт) = фандинг-прибыль «экстра», в PnL не входит.'},
     {'key': 'FLIP_CLOSE_COUNT_FUNDING_LOSS', 'label': 'учитывать убыток по фандингу', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Отрицательный фандинг уменьшает итоговый PnL: закрытие в минус по фандингу → keep.'},
+    {'key': 'FLIP_CLOSE_COUNT_REALIZED_LOSS', 'label': 'учитывать частичные фиксации (убыток)', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'REALIZED_PNL биржи с момента открытия позиции — чистая цена закрытий (без комиссий). Убыточную часть прибавляем к итоговому PnL (общий итог сделки). Выкл → убыточные фиксации не учитываются.'},
+    {'key': 'FLIP_CLOSE_COUNT_REALIZED_PROFIT', 'label': 'учитывать частичные фиксации (прибыль)', 'section': 'common', 'type': 'bool', 'default': 'true', 'help': 'Прибыльную часть ценовых фиксаций (REALIZED_PNL с открытия позиции) прибавляем к итоговому PnL. Выкл → не учитываем.'},
 ]
 SETTINGS_FIELD_MAP = {field['key']: field for field in SETTINGS_FIELDS}
 ENV_KEYS_ORDER = [field['key'] for field in SETTINGS_FIELDS]
@@ -2471,8 +2473,8 @@ def _extract_bingx_risk_details(destination: Dict[str, Any]) -> str:
             parts.append(
                 'flipPnl=' + ' '.join(
                     f'{k}:{flip_pnl.get(k)}'
-                    for k in ('finalPnl', 'netPnl', 'upnl', 'entryFees',
-                              'exitFeeEst', 'fundingTotal')
+                    for k in ('finalPnl', 'netPnl', 'upnl', 'realizedFixes',
+                              'paidFees', 'entryFees', 'exitFeeEst', 'fundingTotal')
                     if flip_pnl.get(k) is not None
                 )
             )

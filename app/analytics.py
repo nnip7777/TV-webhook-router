@@ -1602,6 +1602,54 @@ def open_lot_entry_fees(broker: str, symbol: str, open_side: str = '') -> float:
         return 0.0
 
 
+def flip_income_components(broker: str, symbol: str, since_ms: int) -> Dict[str, Any]:
+    """Local income breakdown for the flip gate (no network, no lump sum).
+
+    Separates the five Settings-controlled components:
+      realized — REALIZED_PNL since open (pure close-price fixes, no fees);
+      fees     — TRADING_FEE since open (all paid commissions, positive);
+      funding  — FUNDING_FEE since open (signed).
+    None = no rows since since_ms → caller falls back to legacy estimates.
+    observed_at is stored as MSK ISO; comparison is lexicographic (same offset).
+    """
+    try:
+        since_iso = datetime.fromtimestamp(int(since_ms) / 1000, tz=LOCAL_TZ).isoformat()
+    except Exception:
+        return {'realized': None, 'fees': None, 'funding': None}
+    conn = sqlite3.connect(f'file:{ANALYTICS_DB_PATH}?mode=ro', uri=True)
+    try:
+        rows = conn.execute(
+            'SELECT income_type, income FROM exchange_income '
+            'WHERE broker=? AND symbol=? AND observed_at >= ?',
+            (broker, symbol, since_iso),
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return {'realized': None, 'fees': None, 'funding': None}
+    realized = fees = funding = 0.0
+    has_r = has_f = has_d = False
+    for typ, amt in rows:
+        try:
+            val = float(amt or 0)
+        except (TypeError, ValueError):
+            continue
+        if typ == 'REALIZED_PNL':
+            realized += val
+            has_r = True
+        elif typ == 'TRADING_FEE':
+            fees += abs(val)
+            has_f = True
+        elif typ == 'FUNDING_FEE':
+            funding += val
+            has_d = True
+    return {
+        'realized': realized if has_r else None,
+        'fees': fees if has_f else None,
+        'funding': funding if has_d else None,
+    }
+
+
 def _logical_fill_exists(conn: sqlite3.Connection, fill: Dict[str, Any]) -> bool:
     """True if a twin fill already exists (same broker/symbol/side/qty/price/time ±1s)."""
     epoch = _fill_epoch(fill.get('observed_at'))
