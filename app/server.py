@@ -1658,8 +1658,9 @@ def _op_lines(entry: Dict[str, Any], local_t: str, broker: str = '') -> List[Dic
     close_line['q'] = _op_qty_label(cq, entry.get('closeUnit') or 'contracts')
     open_line = dict(line)
     open_line['op'] = _op_label(entry.get('side'), '') + acond
-    # open qty/unit already in line['q'] (journal qty = open leg for a full flip)
-    return [close_line, open_line]
+    # Mini-journal is read bottom-up (oldest at bottom): within a same-second
+    # pair the LATER action (open) goes above, the EARLIER (close) below.
+    return [open_line, close_line]
 
 
 def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
