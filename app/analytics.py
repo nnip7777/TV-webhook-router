@@ -3333,14 +3333,30 @@ def reconcile_exchange_fills(broker: str = 'bingx', symbols: Optional[List[str]]
                         'SELECT COUNT(*) AS n FROM open_lots WHERE broker=? AND symbol=?',
                         (broker, sym),
                     ).fetchone()['n']
-                    conn.execute('DELETE FROM open_lots WHERE broker=? AND symbol=?', (broker, sym))
-                    conn.execute('DELETE FROM fills WHERE broker=? AND symbol=?', (broker, sym))
+                    # Keep WHR-origin fills: the smart-inc bar counter reads them
+                    # (exchange-sync fills are excluded by design) — wiping them
+                    # daily reset the ×bars multiplier to×1 (qty stopped scaling).
+                    conn.execute(
+                        "DELETE FROM fills WHERE broker=? AND symbol=? "
+                        "AND signal_id LIKE 'exchange-sync:%'",
+                        (broker, sym),
+                    )
                     imported, skipped = _import_normalized_fills(conn, broker, fills)
                     _set_sync_state(
                         conn, f'{broker}:{sym}',
                         last_synced_at=datetime.now(LOCAL_TZ).isoformat(),
                         last_imported=int(imported),
                     )
+                    # Rebuild lots from ALL fills (kept WHR + fresh exchange) in
+                    # chronological order (observed_at mixes tz → compare epochs).
+                    conn.execute('DELETE FROM open_lots WHERE broker=? AND symbol=?', (broker, sym))
+                    rows = conn.execute(
+                        'SELECT * FROM fills WHERE broker=? AND symbol=?', (broker, sym)
+                    ).fetchall()
+                    items = [dict(r) for r in rows]
+                    items.sort(key=lambda r: (_fill_epoch(r.get('observed_at')) or 0))
+                    for it in items:
+                        _apply_fill_to_positions(conn, it)
         except Exception as ex:
             lines.append(f'{sym}: FAILED (rolled back) — {ex}')
             _reconcile_set(lines=list(lines))

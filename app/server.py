@@ -1638,6 +1638,30 @@ def _op_line(entry: Dict[str, Any], local_t: str, broker: str = '') -> Dict[str,
     }
 
 
+def _op_lines(entry: Dict[str, Any], local_t: str, broker: str = '') -> List[Dict[str, str]]:
+    """Mini-journal lines for one path record.
+
+    Flip (close+open in one record, closeQty present): TWO lines —
+      close <executed contracts>  then  <side> <open usdt>.
+    Everything else: single line (unchanged).
+    """
+    line = _op_line(entry, local_t, broker)
+    cq = entry.get('closeQty')
+    if cq in (None, ''):
+        return [line]
+    op0 = str(line.get('op') or '')
+    if not op0.startswith('close'):
+        return [line]
+    acond = ('·' + op0.split('·', 1)[1]) if '·' in op0 else ''
+    close_line = dict(line)
+    close_line['op'] = 'close'
+    close_line['q'] = _op_qty_label(cq, entry.get('closeUnit') or 'contracts')
+    open_line = dict(line)
+    open_line['op'] = _op_label(entry.get('side'), '') + acond
+    # open qty/unit already in line['q'] (journal qty = open leg for a full flip)
+    return [close_line, open_line]
+
+
 def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
     """Last N journal ops per ticker, newest first: [{t, op, q, s}].
 
@@ -1719,18 +1743,20 @@ def _ticker_ops() -> Dict[str, List[Dict[str, str]]]:
             path_lines = []
             for b in sorted(by_broker.keys()):
                 entry, local_t = by_broker[b]
-                path_lines.append(_op_line(entry, local_t, broker=b if multi else ''))
+                path_lines.extend(_op_lines(entry, local_t, broker=b if multi else ''))
         elif summary_entry is not None:
             entry, local_t, brokers = summary_entry
             multi = len(brokers) > 1
             if multi:
                 # Summary-only multi (rare): one line per broker named in the
                 # summary, same entry/qty — still no joined status string.
-                path_lines = [
-                    _op_line(entry, local_t, broker=b) for b in sorted(brokers)
-                ] or [_op_line(entry, local_t)]
+                path_lines = []
+                for b in sorted(brokers):
+                    path_lines.extend(_op_lines(entry, local_t, broker=b))
+                if not path_lines:
+                    path_lines = _op_lines(entry, local_t)
             else:
-                path_lines = [_op_line(entry, local_t)]
+                path_lines = _op_lines(entry, local_t)
         else:
             continue
         signals.setdefault(ticker, []).append(path_lines)
@@ -2060,6 +2086,25 @@ def _close_order_qty(result_obj: Any, req: Dict[str, Any]) -> tuple[Any, str]:
             return q, 'contracts'
     except (TypeError, ValueError, AttributeError):
         pass
+    try:
+        q = float((req or {}).get('targetDirectionCloseInitialQty') or 0)
+        if q > 0:
+            return q, 'contracts'
+    except (TypeError, ValueError):
+        pass
+    return None, ''
+
+
+def _flip_close_qty(req: Dict[str, Any]) -> tuple:
+    """Executed opposite-leg close size (contracts) for flip journal lines."""
+    co = (req or {}).get('closeOpposite')
+    if isinstance(co, dict) and co.get('qty') not in (None, ''):
+        try:
+            q = float(co.get('qty'))
+            if q > 0:
+                return q, 'contracts'
+        except (TypeError, ValueError):
+            pass
     try:
         q = float((req or {}).get('targetDirectionCloseInitialQty') or 0)
         if q > 0:
@@ -6615,6 +6660,14 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             close_qty, close_unit = _close_order_qty(result_obj, req)
             if close_qty is not None:
                 order_qty, order_unit = close_qty, close_unit
+        # Full flip (close+open): attach executed close size so the mini-journal
+        # can show close (contracts) and open (usdt) as two lines.
+        flip_close_fields: Dict[str, Any] = {}
+        if (not open_blocked) and not dest.get('skipped') \
+                and 'close_opposite' in str(req.get('nettingAction') or ''):
+            _fcq, _fcu = _flip_close_qty(req)
+            if _fcq is not None:
+                flip_close_fields = {'closeQty': _fcq, 'closeUnit': _fcu or 'contracts'}
         append_journal({
             'time': decision.get('receivedAt'),
             'kind': destination_kind,
@@ -6629,6 +6682,7 @@ def _record_webhook_decision(decision: Dict[str, Any], payload: Dict[str, Any], 
             'symbol': symbol,
             'venue': venue,
             'details': ' | '.join(detail_parts),
+            **flip_close_fields,
         })
         if open_blocked:
             raw_reason = str(req.get('openSkipReason')

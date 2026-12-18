@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16-047",
-  "builtAt": "2026-12-17T11:43:27.307113+00:00",
+  "version": "2026.12.18-048",
+  "builtAt": "2026-12-18T15:05:17.215433+00:00",
   "fileCount": 20,
   "files": {
     ".env.example": {
@@ -8,20 +8,20 @@
       "bytes": 1641
     },
     "CHANGELOG.md": {
-      "sha256": "07d9bcdb6b2583c7342f2371a890e0e20f4a6662801a9201fe77a1336a723c07",
-      "bytes": 85603
+      "sha256": "abc44917cf8f147fc811abe969e2539103d1213e687f659e9d70e987215e2821",
+      "bytes": 87122
     },
     "README.md": {
       "sha256": "e606c7da89ccad1618da80f8ac0c0da32099d21620609a24f078fe2f9c222997",
       "bytes": 4968
     },
     "VERSION": {
-      "sha256": "594d26a7cb1c96bc52ab23d206a8084a1cad97ac9774a5f07ed1102d1949e266",
+      "sha256": "98adbde7a8e5f8ac289ad2cc61b509d00c6d9a050f77b9e5c4a429e1bb40cdd1",
       "bytes": 15
     },
     "app/analytics.py": {
-      "sha256": "427a5b1cc37927e6a6b2248788cb403d45e4941d9359d8c1d39dd76320fa99cc",
-      "bytes": 149544
+      "sha256": "6e9237bc19ea39c9986bb2fff5be3dce4fbdcfd0ceff6c9d8a14971562166bd0",
+      "bytes": 150493
     },
     "app/bingx_adapter.py": {
       "sha256": "9a70be13a16a35eb9b6e32e4bcb0d861cef08c0e72beb16e423a44f83bea38bc",
@@ -52,8 +52,8 @@
       "bytes": 3646
     },
     "app/server.py": {
-      "sha256": "b2728b7a087fcda75702f0d17760328d2b6cc16a06d7f52e2baeb9ba62797e3d",
-      "bytes": 398422
+      "sha256": "0130594f4b5321fced770eac2878c1a2f38a038d1f0400159379b548cda3ee9f",
+      "bytes": 400603
     },
     "app/settings.py": {
       "sha256": "954da4f1f7e835b6d28db3cab8a2d28c77742359d0c22c112d59b95f486bac88",
